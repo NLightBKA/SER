@@ -1,6 +1,4 @@
 """
-train.py
-
 Fine-tune bi-encoder (multilingual-e5-small) từ các file pairs CSV đã được cross-encoder chấm điểm.
 Output lưu tại: output/attempt_NN/model và output/attempt_NN/log.json
 """
@@ -20,10 +18,10 @@ from sentence_transformers.sentence_transformer.trainer import SentenceTransform
 from sentence_transformers.training_args import SentenceTransformerTrainingArguments
 from transformers import TrainerCallback, TrainerControl, TrainerState
 
-from config import BASE_MODEL, MAX_SEQ_LENGTH, RAW_PATH, SEED
-from data_for_model import load_raw_posts
-from output_manager import get_next_attempt_dir, list_attempts, save_log
-from text_utils import student_text, with_prefix
+from src.common.posts import load_raw_posts
+from src.common.text import student_text, with_prefix
+from src.config import BASE_MODEL, MAX_SEQ_LENGTH, RAW_PATH, SEED
+from src.modeling.artifacts import get_next_attempt_dir, list_attempts, save_log
 
 WARMUP_RATIO = 0.1
 
@@ -55,7 +53,10 @@ def load_checked_pairs(paths: list[Path], expected_region: str) -> pd.DataFrame:
         if meta.get("region") != expected_region:
             raise ValueError(f"{p} thuộc vùng '{meta.get('region')}', yêu cầu '{expected_region}'.")
         if not meta.get("scored"):
-            raise ValueError(f"{p} chưa được chấm điểm (scored != true). Hãy chạy score_pairs.py trước.")
+            raise ValueError(
+                f"{p} chưa được chấm điểm (scored != true). "
+                "Hãy chạy `python -m src.dataset.score_pairs` trước."
+            )
         df = pd.read_csv(p)
         if df["score"].isna().any():
             raise ValueError(f"{p} có giá trị NaN trong cột score.")

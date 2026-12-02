@@ -1,7 +1,7 @@
 import html
 import re
 
-from config import E5_PREFIX, MAX_WORDS
+from src.config import E5_PREFIX, MAX_WORDS
 
 _TAG_RE = re.compile(r"<[^>]+>")
 

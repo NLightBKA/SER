@@ -8,9 +8,9 @@ import pandas as pd
 import torch
 from sentence_transformers import CrossEncoder
 
-from config import CE_BATCH, CE_MODEL, RAW_PATH
-from data_for_model import load_raw_posts
-from text_utils import teacher_text
+from src.common.posts import load_raw_posts
+from src.common.text import teacher_text
+from src.config import CE_BATCH, CE_MODEL, RAW_PATH
 
 
 def _predict_sorted(ce: CrossEncoder, pairs: list[tuple[str, str]]) -> np.ndarray:

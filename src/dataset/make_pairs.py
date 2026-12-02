@@ -8,7 +8,16 @@ from datetime import datetime
 import torch
 from sentence_transformers import SentenceTransformer
 
-from config import (
+from src.common.posts import (
+    check_order_matches,
+    load_order,
+    load_raw_posts,
+    pool_ids_for_region,
+    post_ids_in_range,
+    region_of_range,
+)
+from src.common.text import teacher_text, with_prefix
+from src.config import (
     BASE_MODEL,
     DENSE_MID_RANGE,
     EMBED_BATCH,
@@ -22,16 +31,7 @@ from config import (
     SEED,
     TAG_MAX_DF_FRAC,
 )
-from data_for_model import (
-    check_order_matches,
-    load_order,
-    load_raw_posts,
-    pool_ids_for_region,
-    post_ids_in_range,
-    region_of_range,
-)
-from tag_similarity import build_tag_index, compute_idf, get_tag_counts, tag_candidates
-from text_utils import teacher_text, with_prefix
+from src.dataset.tags import build_tag_index, compute_idf, get_tag_counts, tag_candidates
 
 _SRC_ORDER = {"dense": 0, "dense_mid": 1, "tag": 2, "random": 3}
 

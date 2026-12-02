@@ -7,10 +7,9 @@ import pandas as pd
 from scipy.stats import spearmanr
 from sentence_transformers import SentenceTransformer
 
-from config import BASE_MODEL, EMBED_BATCH, MAX_SEQ_LENGTH, RAW_PATH
-from data_for_model import load_raw_posts
-from output_manager import OUTPUT_DIR
-from text_utils import student_text, with_prefix
+from src.common.posts import load_raw_posts
+from src.common.text import student_text, with_prefix
+from src.config import BASE_MODEL, EMBED_BATCH, MAX_SEQ_LENGTH, OUTPUT_DIR, RAW_PATH
 
 
 def eval_model(

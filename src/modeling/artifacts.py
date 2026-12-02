@@ -2,9 +2,10 @@ import json
 import re
 from pathlib import Path
 
-OUTPUT_DIR = Path(__file__).parent / "output"
+from src.config import OUTPUT_DIR
 
-#find all the attempt_NN folders in output folder
+
+# Find all the attempt_NN folders in output folder
 def list_attempts() -> list[Path]:
     if not OUTPUT_DIR.exists():
         return []
@@ -14,7 +15,8 @@ def list_attempts() -> list[Path]:
         key=lambda d: int(re.search(r"\d+", d.name).group()),
     )
 
-#name the next attempt_NN folder and turn dir
+
+# Name the next attempt_NN folder and return dir
 def get_next_attempt_dir() -> Path:
     OUTPUT_DIR.mkdir(exist_ok=True)
     existing = [
@@ -32,4 +34,3 @@ def save_log(attempt_dir: Path, log_data: dict) -> Path:
     with open(log_path, "w", encoding="utf-8") as f:
         json.dump(log_data, f, indent=2, ensure_ascii=False)
     return log_path
-
