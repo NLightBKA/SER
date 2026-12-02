@@ -1,6 +1,6 @@
 # SERecommender
 
-Huấn luyện bi-encoder `intfloat/multilingual-e5-small` để độ tương đồng cosine giữa hai bài đăng StackOverflow xấp xỉ điểm liên quan do cross-encoder (`cross-encoder/ms-marco-MiniLM-L-6-v2`) chấm.
+Huấn luyện bi-encoder `intfloat/multilingual-e5-small` để độ tương đồng cosine giữa hai bài đăng StackOverflow xấp xỉ điểm liên quan do teacher (`BAAI/bge-large-en-v1.5`) chấm.
 
 ## Cấu trúc mã nguồn
 
@@ -14,7 +14,7 @@ src/
 │   ├── prepare.py             # Tạo data/shuffle_order.json cố định
 │   ├── tags.py                # Đếm tag, IDF và tìm ứng viên theo tag hiếm
 │   ├── make_pairs.py          # Sinh cặp đa nguồn cho khoảng [S, E)
-│   └── score_pairs.py         # Chấm điểm 2 chiều bằng cross-encoder
+│   └── score_pairs.py         # Chấm điểm cosine bằng teacher model (BAAI/bge-large-en-v1.5)
 └── modeling/                  # Huấn luyện và đánh giá mô hình
     ├── artifacts.py           # Quản lý thư mục output/attempt_NN và log.json
     ├── train.py               # Fine-tune bi-encoder từ file pairs CSV đã chấm điểm
@@ -41,7 +41,7 @@ Chạy từ thư mục gốc dự án bằng `python -m ...`:
    ```bash
    python -m src.dataset.make_pairs --start 0 --end 30000
    ```
-3. **Chấm điểm bằng cross-encoder** (điền logit thô trung bình 2 chiều vào cột `score` của chính file CSV đó):
+3. **Chấm điểm bằng teacher (`BAAI/bge-large-en-v1.5`)** (điền điểm cosine vào cột `score` của chính file CSV đó):
    ```bash
    python -m src.dataset.score_pairs data/pairs/pairs_0_30000.csv
    ```

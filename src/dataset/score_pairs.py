@@ -5,39 +5,24 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import torch
-from sentence_transformers import CrossEncoder
+from sentence_transformers import SentenceTransformer
 
 from src.common.posts import load_raw_posts
 from src.common.text import teacher_text
-from src.config import CE_BATCH, CE_MODEL, RAW_PATH
-
-
-def _predict_sorted(ce: CrossEncoder, pairs: list[tuple[str, str]]) -> np.ndarray:
-    order = sorted(range(len(pairs)), key=lambda i: len(pairs[i][0]) + len(pairs[i][1]))
-    preds = ce.predict(
-        [pairs[i] for i in order],
-        batch_size=CE_BATCH,
-        show_progress_bar=True,
-        activation_fn=torch.nn.Identity(),
-    )
-    out = np.empty(len(pairs), dtype=float)
-    for rank, orig_i in enumerate(order):
-        out[orig_i] = float(preds[rank])
-    return out
+from src.config import RAW_PATH, TEACHER_BATCH, TEACHER_MODEL
 
 
 def _print_histogram(scores: np.ndarray, bins: int = 10) -> None:
     counts, edges = np.histogram(scores, bins=bins)
     max_c = max(counts) if len(counts) else 1
-    print("\nPhân phối điểm CE (logit):")
+    print("\nPhân phối điểm teacher (cosine):")
     for c, lo, hi in zip(counts, edges[:-1], edges[1:]):
         bar = "#" * max(1, int(round(30 * c / max_c))) if c > 0 else ""
         print(f"  [{lo:7.3f}, {hi:7.3f}): {c:>6}  {bar}")
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Chấm điểm các cặp bằng cross-encoder.")
+    parser = argparse.ArgumentParser(description="Chấm điểm các cặp bằng teacher embedding model.")
     parser.add_argument("csv_path", type=Path, help="Đường dẫn tới file pairs_S_E.csv")
     parser.add_argument("--force", action="store_true", help="Chấm lại dù đã có cột score.")
     args = parser.parse_args()
@@ -49,17 +34,24 @@ def main() -> None:
         return
 
     posts = load_raw_posts(RAW_PATH)
-    unique_ids = set(df["id1"].astype(int)).union(df["id2"].astype(int))
-    t_texts = {pid: teacher_text(posts[pid]) for pid in unique_ids}
+    unique_ids = sorted(set(df["id1"].astype(int)).union(df["id2"].astype(int)))
+    id_to_pos = {pid: idx for idx, pid in enumerate(unique_ids)}
+    texts = [teacher_text(posts[pid]) for pid in unique_ids]
 
-    pairs_ab = [(t_texts[int(a)], t_texts[int(b)]) for a, b in zip(df["id1"], df["id2"])]
-    pairs_ba = [(b, a) for a, b in pairs_ab]
+    print(f"Loading teacher model: {TEACHER_MODEL} ({len(unique_ids)} bài, {len(df)} cặp)...")
+    model = SentenceTransformer(TEACHER_MODEL)
+    model.max_seq_length = 512
+    embs = model.encode(
+        texts,
+        batch_size=TEACHER_BATCH,
+        normalize_embeddings=True,
+        show_progress_bar=True,
+        convert_to_numpy=True,
+    )
 
-    print(f"Loading CrossEncoder: {CE_MODEL} ({len(pairs_ab)} cặp, 2 chiều)...")
-    ce = CrossEncoder(CE_MODEL, max_length=512, activation_fn=torch.nn.Identity())
-    s_ab = _predict_sorted(ce, pairs_ab)
-    s_ba = _predict_sorted(ce, pairs_ba)
-    scores = (s_ab + s_ba) / 2.0
+    idx1 = [id_to_pos[int(a)] for a in df["id1"]]
+    idx2 = [id_to_pos[int(b)] for b in df["id2"]]
+    scores = np.sum(embs[idx1] * embs[idx2], axis=1).astype(float)
 
     df["score"] = scores
     tmp_path = csv_path.with_suffix(".csv.tmp")
@@ -71,9 +63,10 @@ def main() -> None:
     if meta_path.exists():
         with open(meta_path, encoding="utf-8") as f:
             meta = json.load(f)
+    meta.pop("ce_model", None)
     meta.update({
         "scored": True,
-        "ce_model": CE_MODEL,
+        "teacher_model": TEACHER_MODEL,
         "score_min": float(np.min(scores)),
         "score_max": float(np.max(scores)),
         "score_mean": float(np.mean(scores)),

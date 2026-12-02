@@ -178,7 +178,7 @@ def main() -> None:
         },
         "source_counts": source_counts,
         "scored": False,
-        "ce_model": None,
+        "teacher_model": None,
         "created": datetime.now().isoformat(),
     }
     with open(out_meta, "w", encoding="utf-8") as f:

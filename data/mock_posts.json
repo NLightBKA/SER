@@ -739,5 +739,749 @@
       "systemd",
       "python"
     ]
+  },
+  {
+    "title": "aiohttp Unclosed client session warning and RuntimeError Event loop is closed on Windows",
+    "body": "After migrating my scraper to Python 3.11 on Windows, exiting `asyncio.run(main())` prints `Unclosed client session` followed by `RuntimeError: Event loop is closed`. Should I switch to `WindowsSelectorEventLoopPolicy` or await session cleanup inside an async context manager?",
+    "comments": [
+      "Always create aiohttp.ClientSession inside an `async with aiohttp.ClientSession() as session:` block inside your async main function.",
+      "On Windows ProactorEventLoop, add `await asyncio.sleep(0.25)` right before exiting the async context so SSL transports finish closing.",
+      "Avoid instantiating ClientSession at module import time outside the running event loop."
+    ],
+    "tags": [
+      "python",
+      "asyncio",
+      "aiohttp",
+      "windows"
+    ]
+  },
+  {
+    "title": "Blocking the FastAPI event loop with synchronous requests.get inside async def endpoint",
+    "body": "My FastAPI endpoint is declared as `async def fetch_user()`, and inside it calls `requests.get(...)`. Under load, all other endpoints freeze until that HTTP call completes. Should I switch to `httpx.AsyncClient` or move `requests.get` into a regular `def` endpoint?",
+    "comments": [
+      "Calling synchronous blocking I/O like `requests` inside `async def` blocks the entire asyncio event loop thread.",
+      "Replace `requests` with `httpx.AsyncClient` or `aiohttp` and `await` the network call.",
+      "Alternatively, declare the route with regular `def` so FastAPI automatically runs it in the AnyIO worker threadpool."
+    ],
+    "tags": [
+      "python",
+      "fastapi",
+      "asyncio",
+      "httpx"
+    ]
+  },
+  {
+    "title": "How to cancel remaining tasks when first task fails in Python asyncio.TaskGroup vs gather",
+    "body": "I am launching 5 concurrent API calls in Python 3.11. With `asyncio.gather()`, when task #1 raises an exception, tasks #2-#5 keep running in the background and leak warnings. How does `asyncio.TaskGroup` handle sibling task cancellation?",
+    "comments": [
+      "Unlike `asyncio.gather()`, `async with asyncio.TaskGroup() as tg:` automatically cancels all other tasks in the group if any task raises an error.",
+      "Exceptions from TaskGroup are wrapped in an `ExceptionGroup` which you can catch using Python 3.11's `except*` syntax.",
+      "If you are stuck on Python 3.10, cancel pending tasks manually in a `try/except` around `asyncio.wait(..., return_when=FIRST_EXCEPTION)`."
+    ],
+    "tags": [
+      "python",
+      "asyncio",
+      "concurrency",
+      "python-3.11"
+    ]
+  },
+  {
+    "title": "FastAPI lifespan context manager for reusing a single httpx.AsyncClient and DB engine",
+    "body": "Instead of creating a new `httpx.AsyncClient` and SQLAlchemy `AsyncEngine` on every request, how do I initialize shared async clients once at FastAPI startup and close them cleanly on shutdown?",
+    "comments": [
+      "Use the `lifespan` async context manager parameter in `FastAPI(lifespan=lifespan)` instead of deprecated `@app.on_event('startup')`.",
+      "Initialize `app.state.http_client = httpx.AsyncClient()` before `yield`, and `await app.state.http_client.aclose()` after `yield`.",
+      "The same pattern works for disposing SQLAlchemy `await engine.dispose()` on shutdown."
+    ],
+    "tags": [
+      "python",
+      "fastapi",
+      "asyncio",
+      "sqlalchemy"
+    ]
+  },
+  {
+    "title": "Limit concurrent aiohttp requests in Python asyncio using asyncio.Semaphore",
+    "body": "When scraping 10,000 URLs with `asyncio.gather()` and `aiohttp`, the server rate-limits me with HTTP 429 and socket exhaustion. How do I cap concurrency to 20 simultaneous requests?",
+    "comments": [
+      "Create `sem = asyncio.Semaphore(20)` and wrap each fetch with `async with sem:` before calling `session.get(url)`.",
+      "You can also configure `aiohttp.TCPConnector(limit=20)` to bound open TCP connections at the client pool level.",
+      "Avoid creating all 10,000 coroutine tasks up front if memory matters; feed URLs through an `asyncio.Queue` with 20 worker tasks."
+    ],
+    "tags": [
+      "python",
+      "asyncio",
+      "aiohttp",
+      "concurrency"
+    ]
+  },
+  {
+    "title": "FastAPI Depends with yield does not rollback SQLAlchemy AsyncSession on HTTPException",
+    "body": "In my FastAPI async dependency `async def get_db()`, I wrapped `yield session` in `try/except`, but when a route raises `HTTPException`, my `except Exception` rollback block does not behave as expected. How do FastAPI yield dependencies handle exceptions?",
+    "comments": [
+      "FastAPI throws route exceptions into the `yield` point of the dependency generator.",
+      "Using `async with AsyncSessionLocal() as session:` with `try: yield session; await session.commit() except: await session.rollback(); raise` ensures clean rollback even on HTTPException.",
+      "Make sure you re-raise the caught exception so FastAPI's exception handlers still produce the HTTP response."
+    ],
+    "tags": [
+      "python",
+      "fastapi",
+      "sqlalchemy",
+      "asyncio"
+    ]
+  },
+  {
+    "title": "Why pandas df.loc assignment avoids SettingWithCopyWarning on filtered rows",
+    "body": "Whenever I update a column on a filtered subset like `df[df['age'] > 30]['senior'] = True`, Pandas prints `SettingWithCopyWarning` and sometimes the original DataFrame does not change at all. Why does chained indexing fail?",
+    "comments": [
+      "Chained indexing `df[cond]['col'] = val` performs `__getitem__` followed by `__setitem__`, which may operate on a temporary copy rather than `df`.",
+      "Combine both operations into a single `.loc` call: `df.loc[df['age'] > 30, 'senior'] = True`.",
+      "Enable `pd.options.mode.copy_on_write = True` in Pandas 2.x to enforce predictable copy semantics."
+    ],
+    "tags": [
+      "python",
+      "pandas",
+      "dataframe"
+    ]
+  },
+  {
+    "title": "Reducing pandas DataFrame memory usage by 80% before merging large tables",
+    "body": "My 5-million-row CSV takes 4GB of RAM in Pandas and crashes with MemoryError during `pd.merge()`. How can I downcast numeric columns and convert repeated string columns before joining?",
+    "comments": [
+      "Convert low-cardinality string columns (`country`, `status`) to `category` dtype and integers to `int32` or `uint32`.",
+      "Specify `dtype={...}` and `usecols=[...]` directly inside `pd.read_csv()` so unused columns are never loaded.",
+      "If merging still exceeds RAM, stream with `chunksize` or switch to DuckDB / Polars."
+    ],
+    "tags": [
+      "python",
+      "pandas",
+      "performance",
+      "optimization"
+    ]
+  },
+  {
+    "title": "Streaming huge CSV files in Python without memory leaks using chunked reading",
+    "body": "Reading a 12GB CSV with `pd.read_csv()` causes Linux OOM killer to terminate my Python process. How do I process rows in fixed chunks and prevent retained references across iterations?",
+    "comments": [
+      "Pass `chunksize=50000` to `pd.read_csv()` and write each processed chunk incrementally with `mode='a', header=first_chunk`.",
+      "Avoid accumulating processed DataFrames in a list inside the loop; flush them to disk or database per chunk.",
+      "Profile with `tracemalloc` if memory still grows between chunks—often a global cache dict is holding references."
+    ],
+    "tags": [
+      "python",
+      "pandas",
+      "memory-leak",
+      "optimization"
+    ]
+  },
+  {
+    "title": "Replacing slow pandas DataFrame.apply() with vectorized NumPy operations",
+    "body": "Running `df.apply(calc_score, axis=1)` on 2 million rows takes 4 minutes and maxes out one CPU core. How can I vectorize conditional row logic in Pandas or NumPy?",
+    "comments": [
+      "Replace row-wise `apply(axis=1)` with `np.where()` or `np.select()` operating directly on Series arrays.",
+      "Vectorized column arithmetic runs in C and is often 50x to 200x faster than Python row callbacks.",
+      "If complex Python logic cannot be vectorized, `ProcessPoolExecutor` on DataFrame chunks can utilize multiple cores."
+    ],
+    "tags": [
+      "python",
+      "pandas",
+      "performance",
+      "optimization"
+    ]
+  },
+  {
+    "title": "Node.js process.nextTick vs Promise.then vs setImmediate execution order",
+    "body": "In Node.js, I have `setTimeout(fn, 0)`, `setImmediate(fn)`, `Promise.resolve().then(fn)`, and `process.nextTick(fn)`. Why does `process.nextTick` always run before Promise microtasks, and when does `setImmediate` beat `setTimeout(..., 0)`?",
+    "comments": [
+      "Node drains the `nextTickQueue` completely before draining the Promise microtask queue at the end of every phase.",
+      "Inside an I/O callback (like `fs.readFile`), `setImmediate` always executes before `setTimeout(fn, 0)` because the check phase follows poll directly.",
+      "Overusing recursive `process.nextTick` can starve the I/O poll phase of the event loop."
+    ],
+    "tags": [
+      "nodejs",
+      "javascript",
+      "event-loop",
+      "asynchronous"
+    ]
+  },
+  {
+    "title": "Running async/await sequentially vs concurrently with p-limit in JavaScript loops",
+    "body": "Since `array.forEach(async ...)` does not await promises, I switched to `Promise.all(urls.map(fetchUrl))`, which overwhelmed the remote API with 5,000 simultaneous requests. How do I run async operations with bounded concurrency?",
+    "comments": [
+      "Use `for (const item of items) { await process(item); }` when strict sequential order is required.",
+      "To run up to N tasks concurrently without flooding the API, use `p-limit`: `const limit = pLimit(10); await Promise.all(items.map(x => limit(() => fetchUrl(x))))`.",
+      "Use `Promise.allSettled()` instead of `Promise.all()` if one failed request shouldn't abort the whole batch."
+    ],
+    "tags": [
+      "javascript",
+      "nodejs",
+      "async-await",
+      "promises"
+    ]
+  },
+  {
+    "title": "Node.js stream pipeline() vs .pipe() for handling backpressure and stream errors",
+    "body": "When I chain `readStream.pipe(gzip).pipe(res)` in Express, if the client disconnects early, `readStream` stays open and leaks file descriptors. Does `stream/promises` `pipeline()` automatically handle backpressure and cleanup?",
+    "comments": [
+      "Yes! `.pipe()` does not forward errors or destroy upstream streams when downstream closes unexpectedly.",
+      "Always use `await pipeline(readStream, gzip, res)` from `'node:stream/promises'`; it manages `write()` backpressure and destroys all streams on error or abort.",
+      "Combine `pipeline` with an `AbortController` hooked to `req.on('close', ...)` for instant client-disconnect cleanup."
+    ],
+    "tags": [
+      "nodejs",
+      "streams",
+      "backpressure",
+      "error-handling"
+    ]
+  },
+  {
+    "title": "Express 4 async route error handling without try/catch in every controller",
+    "body": "In our Express 4 REST API, any rejected promise inside an `async` controller crashes Node with `UnhandledPromiseRejection` instead of hitting our centralized error middleware. What is the cleanest wrapper pattern?",
+    "comments": [
+      "Create a 1-line wrapper: `const asyncHandler = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);`.",
+      "Alternatively, upgrade to Express 5 or add `express-async-errors` at app startup so rejected promises route directly to `app.use((err, req, res, next) => ...)`.",
+      "Never leave `async` route errors unhandled because Node 15+ exits the process on unhandled promise rejections."
+    ],
+    "tags": [
+      "nodejs",
+      "express",
+      "error-handling",
+      "async-await"
+    ]
+  },
+  {
+    "title": "Debugging MaxListenersExceededWarning and growing heap memory in Node.js",
+    "body": "Our Node.js service logs `MaxListenersExceededWarning: Possible EventEmitter memory leak detected` and heap usage climbs steadily until OOM. How do I locate leaked listeners in V8 heap snapshots?",
+    "comments": [
+      "This usually happens when attaching `.on('data', ...)` or `.on('close', ...)` inside a per-request handler without calling `.off()` or `.once()`.",
+      "Take two `v8.writeHeapSnapshot()` dumps 15 minutes apart and inspect retained closures in Chrome DevTools Memory tab.",
+      "Increasing `setMaxListeners` only hides the symptom; fix the lifecycle where listeners are registered."
+    ],
+    "tags": [
+      "nodejs",
+      "memory-leak",
+      "v8",
+      "debugging"
+    ]
+  },
+  {
+    "title": "React useEffect stale closure reading outdated state value inside setInterval",
+    "body": "I set up a timer inside `useEffect(() => { const id = setInterval(() => setSeconds(seconds + 1), 1000); return () => clearInterval(id); }, [])`, but `seconds` gets stuck at 1 forever. Why does the callback see the initial value?",
+    "comments": [
+      "Because the dependency array is `[]`, the effect closure captured `seconds = 0` from the first render.",
+      "Use the functional state updater: `setSeconds(prev => prev + 1)` so React always passes the latest state without needing `seconds` in dependencies.",
+      "Remember to return the cleanup function `() => clearInterval(id)` so StrictMode doesn't create duplicate intervals."
+    ],
+    "tags": [
+      "reactjs",
+      "hooks",
+      "useeffect",
+      "state-management"
+    ]
+  },
+  {
+    "title": "Preventing race conditions in React useEffect data fetching with AbortController",
+    "body": "When typing quickly in a search input, older slow API responses overwrite newer fast responses inside `useEffect`. How do I cancel stale fetch requests on cleanup?",
+    "comments": [
+      "Create `const controller = new AbortController()` inside `useEffect`, pass `signal: controller.signal` to `fetch`, and return `() => controller.abort()`.",
+      "Alternatively, use a boolean `let ignore = false;` flag set to `true` in the cleanup function before calling `setData`.",
+      "Ignore `AbortError` in your `catch` block so aborted requests don't trigger error UI."
+    ],
+    "tags": [
+      "reactjs",
+      "hooks",
+      "useeffect",
+      "javascript"
+    ]
+  },
+  {
+    "title": "Why React useEffect runs infinitely when passing inline array or object literals",
+    "body": "My component creates `const filters = { active: true }` on render and puts `[filters]` in `useEffect` dependencies, causing an infinite loop of fetches and `setState`. How do I fix object reference instability?",
+    "comments": [
+      "Every render creates a brand new `{ active: true }` object reference, so `Object.is(prevFilters, nextFilters)` is always `false`.",
+      "Either destructure primitive values (`const { active } = filters`) as dependencies, or memoize the object with `useMemo`.",
+      "Moving static configuration objects outside the component function also keeps their reference constant."
+    ],
+    "tags": [
+      "reactjs",
+      "hooks",
+      "useeffect",
+      "optimization"
+    ]
+  },
+  {
+    "title": "React state batching and reading updated state right after setState",
+    "body": "After calling `setItems([...items, newItem])` and immediately calling `saveToApi(items)`, the API receives the old `items` array without `newItem`. Why isn't `items` updated on the next line?",
+    "comments": [
+      "Calling `setItems` schedules a re-render; the `items` variable in the current event handler closure remains unchanged.",
+      "Compute `const nextItems = [...items, newItem]`, pass `nextItems` to both `setItems(nextItems)` and `saveToApi(nextItems)`.",
+      "For updates derived from previous state across multiple calls, pass a callback: `setItems(prev => [...prev, newItem])`."
+    ],
+    "tags": [
+      "reactjs",
+      "state-management",
+      "hooks",
+      "javascript"
+    ]
+  },
+  {
+    "title": "Avoiding unnecessary child re-renders with React.memo and useCallback",
+    "body": "I wrapped a heavy `<DataGrid onRowClick={handleClick} />` child in `React.memo`, but it still re-renders whenever parent state changes. Why does `React.memo` fail with inline arrow functions?",
+    "comments": [
+      "Inline or non-memoized functions get a new reference on every parent render, breaking shallow prop equality in `React.memo`.",
+      "Wrap `handleClick` in `useCallback(..., [deps])` in the parent so its reference stays stable across renders.",
+      "Don't wrap cheap components in `React.memo` + `useCallback` blindly; profile with React DevTools Profiler first."
+    ],
+    "tags": [
+      "reactjs",
+      "hooks",
+      "performance",
+      "optimization"
+    ]
+  },
+  {
+    "title": "Next.js App Router hydration failed because server HTML did not match client",
+    "body": "In Next.js 14, rendering `new Date().toLocaleTimeString()` or reading `localStorage` inside a `'use client'` component throws `Hydration failed because the initial UI does not match what was rendered on the server`. How do I fix this?",
+    "comments": [
+      "Client Components in Next.js App Router are still pre-rendered on the server during SSR for the initial HTML.",
+      "Defer browser-only values (`localStorage`, `window`, timezone-dependent dates) into a `useEffect` that updates state after mount.",
+      "Keep data fetching in Server Components and pass serializable props across the `'use client'` boundary."
+    ],
+    "tags": [
+      "reactjs",
+      "nextjs",
+      "frontend",
+      "web-development"
+    ]
+  },
+  {
+    "title": "PostgreSQL EXPLAIN ANALYZE shows Seq Scan instead of Index Scan on composite B-tree index",
+    "body": "I created `CREATE INDEX idx_orders ON orders (tenant_id, status, created_at)` but `WHERE status = 'paid' ORDER BY created_at DESC` ignores the index and runs a slow sequential scan. How should I design the index?",
+    "comments": [
+      "A composite B-tree index only works efficiently from the leftmost column (`tenant_id`). Skipping `tenant_id` prevents using the index tree.",
+      "Create an index with equality columns first and range/sort columns after: `(status, created_at)`.",
+      "Check `EXPLAIN (ANALYZE, BUFFERS)`—if the query matches >15-20% of table rows, Postgres may intentionally choose a Seq Scan as faster."
+    ],
+    "tags": [
+      "sql",
+      "postgresql",
+      "indexing",
+      "performance"
+    ]
+  },
+  {
+    "title": "PostgreSQL partial index vs composite index for filtering rare status values",
+    "body": "Our `jobs` table has 50 million rows, of which 99.5% are `'completed'` and only 0.5% are `'pending'`. A regular index on `(status, created_at)` is huge. Will a partial index make polling much faster?",
+    "comments": [
+      "Yes: `CREATE INDEX idx_jobs_pending ON jobs (created_at) WHERE status = 'pending';` will be ~200x smaller and fit easily in RAM.",
+      "Make sure your `SELECT` query includes the exact `WHERE status = 'pending'` predicate so the Postgres planner can match the partial index.",
+      "Smaller partial indexes also reduce autovacuum and write amplification overhead."
+    ],
+    "tags": [
+      "sql",
+      "postgresql",
+      "indexing",
+      "performance"
+    ]
+  },
+  {
+    "title": "PgBouncer transaction pooling error: prepared statement already exists in PostgreSQL",
+    "body": "After switching PgBouncer to `pool_mode = transaction` to fix `remaining connection slots` exhaustion, SQLAlchemy and asyncpg raise `DuplicatePreparedStatementError: prepared statement already exists`. How do we fix this?",
+    "comments": [
+      "In transaction pooling mode, different client sessions share backend Postgres connections between transactions, breaking server-side prepared statements.",
+      "Disable prepared statement caching in your driver: e.g., `statement_cache_size=0` in `asyncpg` or `prepare_threshold=None` in `psycopg3`.",
+      "PgBouncer 1.21+ also added `max_prepared_statements` support to translate prepared statements safely in transaction mode."
+    ],
+    "tags": [
+      "sql",
+      "postgresql",
+      "pgbouncer",
+      "database"
+    ]
+  },
+  {
+    "title": "Reclaiming PostgreSQL disk space from dead tuples using pg_repack vs VACUUM FULL",
+    "body": "After deleting 40 million old log rows, `pg_stat_user_tables` showed huge `n_dead_tup`, and regular `autovacuum` did not shrink the 150GB file size on disk. Should I run `VACUUM FULL` in production?",
+    "comments": [
+      "Never run `VACUUM FULL` on an active production table because it takes an `ACCESS EXCLUSIVE` lock and blocks all reads and writes until finished.",
+      "Use `pg_repack` to rebuild the table and indexes online without holding blocking locks, returning disk space to the OS.",
+      "Afterwards, tune `autovacuum_vacuum_scale_factor` lower (e.g. `0.02`) on large tables so dead tuples are cleaned before bloat accumulates."
+    ],
+    "tags": [
+      "sql",
+      "postgresql",
+      "database",
+      "performance"
+    ]
+  },
+  {
+    "title": "Replacing slow SQL OFFSET pagination with keyset cursor pagination on large tables",
+    "body": "Running `SELECT * FROM events ORDER BY created_at DESC, id DESC LIMIT 50 OFFSET 500000` takes 8 seconds in PostgreSQL even with an index. Why does deep OFFSET degrade and how does keyset pagination fix it?",
+    "comments": [
+      "`OFFSET 500000` forces Postgres to scan and discard 500,000 index entries before returning 50 rows.",
+      "Switch to keyset (cursor) pagination: `WHERE (created_at, id) < ($last_ts, $last_id) ORDER BY created_at DESC, id DESC LIMIT 50`.",
+      "Make sure you have a composite index on `(created_at DESC, id DESC)` for instant O(log N) seeks on any page."
+    ],
+    "tags": [
+      "sql",
+      "postgresql",
+      "indexing",
+      "performance"
+    ]
+  },
+  {
+    "title": "Preventing Redis Cache Stampede (Thundering Herd) when hot keys expire",
+    "body": "Under Cache-Aside caching, whenever a popular product key TTL expires in Redis, 500 concurrent requests miss cache simultaneously and hammer PostgreSQL. How do I prevent a thundering herd?",
+    "comments": [
+      "Use probabilistic early expiration (XFetch) or stale-while-revalidate so one background worker refreshes the key before TTL hits zero.",
+      "Acquire a short distributed lock (`SET lock:key token NX PX 3000`) on cache miss so only one request queries the DB while others wait/retry briefly.",
+      "Add random jitter to TTLs (`base_ttl + random(0, 60)`) so batch-populated keys don't all expire at the exact same second."
+    ],
+    "tags": [
+      "redis",
+      "caching",
+      "system-design",
+      "database"
+    ]
+  },
+  {
+    "title": "Redis distributed lock pitfalls: Why SET NX PX needs unique token and Lua unlock",
+    "body": "I implemented a Redis lock using `SET mylock 1 NX EX 10` and `DEL mylock` in a `finally` block. If my worker pauses for 12s (GC pause), could it delete another worker's lock?",
+    "comments": [
+      "Yes! Once the 10s TTL expires, Worker B acquires `mylock`, and then Worker A wakes up and blindly runs `DEL mylock`, breaking mutual exclusion.",
+      "Store a unique random UUID per lock owner (`SET mylock $uuid NX PX 10000`), and unlock atomically with a Lua script that checks `redis.call('get', KEYS[1]) == ARGV[1]` before `DEL`.",
+      "For critical correctness where lock expiry could cause data corruption, pair locks with monotonically increasing fencing tokens."
+    ],
+    "tags": [
+      "redis",
+      "caching",
+      "concurrency",
+      "system-design"
+    ]
+  },
+  {
+    "title": "Redis eviction policies explained: allkeys-lru vs volatile-lru vs noeviction",
+    "body": "Our Redis instance hit `maxmemory` and started returning `OOM command not allowed when used memory > 'maxmemory'`. We use Redis for both cache keys (with TTL) and session keys (no TTL). Which eviction policy should we choose?",
+    "comments": [
+      "Default `noeviction` throws OOM errors once `maxmemory` is reached.",
+      "If you mix persistent keys (no TTL) and cache keys (with TTL) in one Redis, use `volatile-lru` so only keys with an expiry set can be evicted.",
+      "Better yet, run separate Redis instances: one pure cache (`allkeys-lru` / `allkeys-lfu`) and one persistent store (`noeviction`)."
+    ],
+    "tags": [
+      "redis",
+      "caching",
+      "database",
+      "system-design"
+    ]
+  },
+  {
+    "title": "Handling failed workers in Redis Streams with XPENDING and XCLAIM / XAUTOCLAIM",
+    "body": "We migrated from Redis Pub/Sub to Redis Streams (`XREADGROUP`) for persistent message delivery. If a consumer crashes after reading a message but before calling `XACK`, how do other consumers recover the stuck message?",
+    "comments": [
+      "Unacknowledged messages stay in the consumer group's Pending Entries List (PEL), inspectable via `XPENDING`.",
+      "Run `XAUTOCLAIM stream group consumer_2 60000 0-0` (Redis 6.2+) periodically to claim messages idle for more than 60s from dead consumers.",
+      "Check the delivery count in PEL and move poisoned messages to a dead-letter stream after max retries."
+    ],
+    "tags": [
+      "redis",
+      "message-queue",
+      "architecture",
+      "pubsub"
+    ]
+  },
+  {
+    "title": "Redis Pipelining vs Lua Scripting for atomic multi-key read-modify-write",
+    "body": "I want to decrement stock and record an order ID in Redis cleanly. Will `pipeline()` make multiple Redis commands atomic against concurrent clients, or do I need a Lua script?",
+    "comments": [
+      "Pipelining only batches network round-trips; other clients' commands can still interleave between commands in a pipeline.",
+      "A Lua script (`EVAL` / `EVALSHA`) executes atomically on the single-threaded Redis server—no other command runs until the script completes.",
+      "Use `MULTI/EXEC` with `WATCH` for optimistic locking, or Lua scripts for unconditional server-side atomicity."
+    ],
+    "tags": [
+      "redis",
+      "caching",
+      "concurrency",
+      "architecture"
+    ]
+  },
+  {
+    "title": "Kubernetes Pod OOMKilled Exit Code 137: Setting memory requests vs limits properly",
+    "body": "Our Java and Python pods keep entering `CrashLoopBackOff` with `Last State: Terminated, Reason: OOMKilled, Exit Code: 137`. How do Kubernetes memory `requests` and `limits` trigger OOMKilled?",
+    "comments": [
+      "When a container exceeds its `resources.limits.memory`, the Linux kernel cgroup OOM killer immediately sends SIGKILL (exit code 137).",
+      "Check `kubectl describe pod` and `kubectl top pod` to compare actual RSS usage against your limit.",
+      "For JVM apps, set `-XX:MaxRAMPercentage=75.0` so the heap doesn't grow past container cgroup limits."
+    ],
+    "tags": [
+      "kubernetes",
+      "docker",
+      "devops",
+      "containers"
+    ]
+  },
+  {
+    "title": "Docker Compose depends_on with service_healthy healthcheck before starting backend",
+    "body": "My backend container crashes at startup because PostgreSQL is still initializing when the app connects, even though I added `depends_on: [postgres]`. How do I make Compose wait until Postgres is actually ready?",
+    "comments": [
+      "`depends_on` by default only waits for the container to start, not for the database port inside to accept connections.",
+      "Define a `healthcheck` (`pg_isready -U postgres`) on the postgres service and use `depends_on: { postgres: { condition: service_healthy } }`.",
+      "Also ensure your app uses the Compose service hostname `postgres:5432` rather than `localhost:5432`."
+    ],
+    "tags": [
+      "docker",
+      "docker-compose",
+      "networking",
+      "devops"
+    ]
+  },
+  {
+    "title": "Shrinking slow Docker build context and caching Python pip dependencies",
+    "body": "Running `docker build` sends 1.5GB of build context and reinstalls all Python packages from `requirements.txt` after every code edit. How can I speed up Dockerfile builds?",
+    "comments": [
+      "Add `.venv/`, `.git/`, `data/`, and `__pycache__/` to `.dockerignore` so the daemon stops uploading gigabytes of local files.",
+      "Copy only `requirements.txt` first and run `pip install --no-cache-dir -r requirements.txt` BEFORE `COPY src/ ./src/`.",
+      "Use BuildKit cache mounts (`--mount=type=cache,target=/root/.cache/pip`) for even faster dependency rebuilds."
+    ],
+    "tags": [
+      "docker",
+      "devops",
+      "caching",
+      "python"
+    ]
+  },
+  {
+    "title": "Kubernetes zero-downtime graceful shutdown: preStop sleep hook and SIGTERM handling",
+    "body": "During Kubernetes rolling updates, users briefly see 502 Bad Gateway errors even though our Go/Node HTTP server handles `SIGTERM` gracefully. Why do requests still hit terminating pods?",
+    "comments": [
+      "Pod termination (`SIGTERM`) and kube-proxy/Ingress endpoint removal happen asynchronously in parallel.",
+      "Add a `lifecycle.preStop.exec.command: ['sh', '-c', 'sleep 5']` hook so the container stays alive until iptables/Ingress drops it from load balancing.",
+      "Ensure `terminationGracePeriodSeconds` is larger than `preStop` sleep + server shutdown drain timeout."
+    ],
+    "tags": [
+      "kubernetes",
+      "devops",
+      "networking",
+      "http"
+    ]
+  },
+  {
+    "title": "Nginx 504 Gateway Timeout and WebSocket proxy_read_timeout behind Ingress",
+    "body": "Long-running SSE/WebSocket streams and large CSV exports fail after 60 seconds with `504 Gateway Timeout` behind Nginx. Which timeout and upgrade directives fix both HTTP exports and WebSockets?",
+    "comments": [
+      "Nginx defaults `proxy_read_timeout` to `60s`. Increase it via `proxy_read_timeout 300s;` or Ingress annotation `nginx.ingress.kubernetes.io/proxy-read-timeout: '300'`.",
+      "For WebSockets, also set `proxy_http_version 1.1;`, `proxy_set_header Upgrade $http_upgrade;`, and `proxy_set_header Connection 'upgrade';`.",
+      "For very long report exports, consider returning 202 Accepted and processing asynchronously."
+    ],
+    "tags": [
+      "nginx",
+      "kubernetes",
+      "websocket",
+      "networking"
+    ]
+  },
+  {
+    "title": "Recovering deleted commits or bad git reset --hard using git reflog",
+    "body": "I accidentally ran `git reset --hard HEAD~3` instead of `git reset --soft HEAD~1` and lost my uncommitted local commits. Is there any way to restore those commits?",
+    "comments": [
+      "Committed snapshots remain in Git's local object database for ~30+ days. Run `git reflog` to find the commit SHA before the reset.",
+      "Restore your branch to that SHA with `git reset --hard <sha>` or create a recovery branch `git branch backup <sha>`.",
+      "Note: changes that were never `git add`ed or committed cannot be recovered via `git reflog`."
+    ],
+    "tags": [
+      "git",
+      "version-control",
+      "debugging"
+    ]
+  },
+  {
+    "title": "git revert vs git reset when undoing commits already pushed to shared main branch",
+    "body": "I pushed two broken commits to our shared `main` branch. Should I run `git reset --hard HEAD~2` and `git push --force`, or use `git revert`?",
+    "comments": [
+      "Never rewrite shared branch history with `git reset` + force push—it breaks every teammate's local clone.",
+      "Use `git revert HEAD~2..HEAD` to create safe inverse commits that undo the changes cleanly on top of `main`.",
+      "Reserve `git reset --soft HEAD~1` strictly for local unpushed commits."
+    ],
+    "tags": [
+      "git",
+      "version-control",
+      "best-practices"
+    ]
+  },
+  {
+    "title": "Resolving git rebase vs git merge conflicts cleanly on long-lived feature branches",
+    "body": "Every time I run `git rebase main` on a 2-week feature branch, I have to resolve the exact same merge conflict repeatedly commit after commit. How can I avoid resolving duplicate conflicts?",
+    "comments": [
+      "Enable `git config --global rerere.enabled true` (Reuse Recorded Resolution) so Git remembers how you resolved a conflict once and reapplies it automatically.",
+      "Remember to stage resolved files with `git add` and continue with `git rebase --continue` (never `git commit`).",
+      "If the branch has many overlapping commits, squashing locally first or merging `main` can be simpler."
+    ],
+    "tags": [
+      "git",
+      "merge",
+      "rebase",
+      "version-control"
+    ]
+  },
+  {
+    "title": "git cherry-pick a single bugfix commit from develop to release branch",
+    "body": "We need one critical bugfix commit (`a1b2c3d`) from `develop` in `release/v1.2` without merging all the unfinished features on `develop`. What is the standard Git command?",
+    "comments": [
+      "Checkout `release/v1.2` and run `git cherry-pick a1b2c3d` (use `-x` to record the source commit hash in the message).",
+      "If conflicts occur, resolve them, run `git add`, and finish with `git cherry-pick --continue`.",
+      "If the fix spanned multiple commits, pass a range: `git cherry-pick start_sha^..end_sha`."
+    ],
+    "tags": [
+      "git",
+      "version-control",
+      "merge"
+    ]
+  },
+  {
+    "title": "git stash pop conflict: Why stash entry was not dropped after conflict",
+    "body": "I ran `git stash pop` and got merge conflicts in two files. After resolving them, `git stash list` still shows `stash@{0}`. Did something fail?",
+    "comments": [
+      "By design, when `git stash pop` encounters a conflict, Git applies the changes but refuses to drop the stash entry so you don't lose work.",
+      "Resolve the conflicts, stage or commit as needed, then manually remove the stash with `git stash drop`.",
+      "Use `git stash apply` when you want to keep the stash entry intentionally across multiple branches."
+    ],
+    "tags": [
+      "git",
+      "merge",
+      "version-control"
+    ]
+  },
+  {
+    "title": "Spring Boot @Transactional self-invocation ignored when calling method in same class",
+    "body": "In my Spring `@Service`, `public void processOrder()` calls `this.saveWithTx()`, which has `@Transactional(rollbackFor = Exception.class)`. When an exception occurs, nothing rolls back! Why is `@Transactional` ignored?",
+    "comments": [
+      "Spring AOP creates a proxy around your bean; internal `this.saveWithTx()` calls bypass the proxy completely.",
+      "Move `saveWithTx()` into a separate `@Service` bean, or annotate the outer entry method `processOrder()` with `@Transactional(rollbackFor = Exception.class)`.",
+      "Also verify `@Transactional` is on a `public` method (Spring proxies ignore private methods)."
+    ],
+    "tags": [
+      "java",
+      "spring-boot",
+      "transactions",
+      "jpa"
+    ]
+  },
+  {
+    "title": "Fixing Hibernate N+1 queries and LazyInitializationException with JOIN FETCH",
+    "body": "Turning off `spring.jpa.open-in-view=false` caused `LazyInitializationException`, while turning it on triggered 100 extra SQL queries per request. How do I fetch child collections safely in JPA?",
+    "comments": [
+      "Keep `spring.jpa.open-in-view=false` and add `@Query('SELECT o FROM Order o JOIN FETCH o.items')` or `@EntityGraph(attributePaths = 'items')` in your repository.",
+      "Map entities to response DTOs inside the `@Transactional(readOnly = true)` service layer before returning to the controller.",
+      "If paginating with a collection `JOIN FETCH`, avoid Hibernate in-memory pagination warnings by fetching IDs first or using `@BatchSize`."
+    ],
+    "tags": [
+      "java",
+      "spring-boot",
+      "hibernate",
+      "jpa"
+    ]
+  },
+  {
+    "title": "Spring Boot CORS error: allowCredentials true cannot be used with allowedOrigins '*'",
+    "body": "After enabling cookies (`withCredentials: true`) in React Axios requests to Spring Boot, Spring throws `IllegalArgumentException: When allowCredentials is true, allowedOrigins cannot contain the special value '*'`. How do I allow multiple frontend origins?",
+    "comments": [
+      "Replace `.allowedOrigins('*')` with `.allowedOriginPatterns('http://localhost:*', 'https://*.example.com')` in `CorsConfiguration`.",
+      "Ensure Spring Security enables `.cors(Customizer.withDefaults())` so preflight `OPTIONS` requests aren't blocked with 403 before reaching the CORS filter.",
+      "Remember to include `Authorization` and `Content-Type` in `allowedHeaders`."
+    ],
+    "tags": [
+      "java",
+      "spring-boot",
+      "cors",
+      "security"
+    ]
+  },
+  {
+    "title": "Preventing CSRF attacks when storing JWT refresh tokens in HttpOnly cookies",
+    "body": "We moved our JWT refresh token from `localStorage` to an `HttpOnly` cookie to protect against XSS. Does storing it in a cookie expose our `/auth/refresh` endpoint to CSRF?",
+    "comments": [
+      "Yes—browsers attach cookies automatically on cross-site requests unless mitigated.",
+      "Set `SameSite=Strict` (or `SameSite=Lax` for cross-subdomain navigations), `Secure`, and `Path=/auth/refresh` on the refresh cookie.",
+      "Add a custom header check or CSRF double-submit token on state-changing cookie endpoints, and rotate refresh tokens on every use."
+    ],
+    "tags": [
+      "security",
+      "jwt",
+      "authentication",
+      "web-development"
+    ]
+  },
+  {
+    "title": "Choosing ZGC vs G1GC in Java 21 Spring Boot microservices for p99 latency",
+    "body": "Our Spring Boot service has a 16GB heap and suffers 400ms G1GC STW pauses during peak traffic. Is Generational ZGC in Java 21 ready to replace G1GC for sub-millisecond pauses?",
+    "comments": [
+      "Yes, Generational ZGC (`-XX:+UseZGC -XX:+ZGenerational` in Java 21+) keeps GC pauses well under 1ms regardless of heap size.",
+      "Note that ZGC trades slightly higher CPU and memory headroom (~10-15%) in exchange for near-zero pause latency.",
+      "Always benchmark allocation rate and p99 latency under production-like load, and set `-XX:MaxRAMPercentage=75.0` inside Docker/Kubernetes."
+    ],
+    "tags": [
+      "java",
+      "jvm",
+      "performance",
+      "garbage-collection"
+    ]
+  },
+  {
+    "title": "Using Go errgroup.WithContext to cancel sibling goroutines when one task fails",
+    "body": "I need to fetch 3 microservices concurrently in Go and return immediately if any call errors, without leaking the remaining goroutines on unbuffered channels. Should I use `golang.org/x/sync/errgroup`?",
+    "comments": [
+      "Yes! `g, ctx := errgroup.WithContext(parentCtx)` creates a derived context that cancels automatically as soon as any `g.Go(...)` function returns a non-nil error.",
+      "Inside each goroutine, pass `ctx` to HTTP/DB calls or `select` on `<-ctx.Done()` so they exit promptly without blocking on channel sends.",
+      "Call `err := g.Wait()` to block until all goroutines exit and receive the first error."
+    ],
+    "tags": [
+      "golang",
+      "goroutines",
+      "concurrency",
+      "error-handling"
+    ]
+  },
+  {
+    "title": "Fixing Go data race with sync.Mutex and WaitGroup detected by go test -race",
+    "body": "Running `go test -race ./...` flagged `WARNING: DATA RACE` when multiple goroutines append results to a shared slice before `wg.Wait()`. What is the safest pattern in Go?",
+    "comments": [
+      "If each goroutine writes to a known index (`results[i] = val`), preallocate `results := make([]T, n)` and no mutex is needed.",
+      "Otherwise, protect shared slice appends with `mu.Lock(); results = append(results, val); mu.Unlock()`, or send results over a buffered channel collected by one goroutine.",
+      "Always call `wg.Add(1)` before `go func()`, and `defer wg.Done()` at the top of the goroutine."
+    ],
+    "tags": [
+      "golang",
+      "goroutines",
+      "concurrency",
+      "debugging"
+    ]
+  },
+  {
+    "title": "Rust Tokio error: future cannot be sent between threads safely in tokio::spawn",
+    "body": "When calling `tokio::spawn(async move { ... })`, Rust compiler rejects my async block with `error: future cannot be sent between threads safely` because I held a `std::sync::MutexGuard` or `Rc` across an `.await`. How do I fix this?",
+    "comments": [
+      "Any variable held alive across an `.await` inside `tokio::spawn` must implement `Send`.",
+      "Drop `std::sync::MutexGuard` inside a `{ ... }` scope before `.await`, or switch to `tokio::sync::Mutex` if the lock must span an `.await`.",
+      "Replace `Rc<RefCell<T>>` with `Arc<Mutex<T>>` when sharing state across multi-threaded Tokio tasks."
+    ],
+    "tags": [
+      "rust",
+      "tokio",
+      "async-await",
+      "concurrency"
+    ]
+  },
+  {
+    "title": "Avoiding Rust borrow checker E0499 when mutating struct fields inside a loop",
+    "body": "While looping `for item in &mut self.items`, calling a method `self.process(item.id)` gives `cannot borrow *self as mutable more than once at a time`. Why doesn't Rust know `self.process` only reads `self.config`?",
+    "comments": [
+      "Rust's borrow checker checks method signatures, not function bodies—taking `&mut self` borrows the entire `self` struct.",
+      "Extract a free helper function or method on `self.config` directly (`process_with_config(&self.config, item)`) so Rust can split-borrow disjoint struct fields.",
+      "If you must mutate `self.items` at arbitrary indices, loop over `0..self.items.len()` by index."
+    ],
+    "tags": [
+      "rust",
+      "ownership",
+      "borrow-checker"
+    ]
   }
 ]
