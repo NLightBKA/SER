@@ -1,1 +1,6 @@
 output/
+data/pairs/
+__pycache__/
+*.pyc
+.venv/
+data/*.parquet

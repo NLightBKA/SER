@@ -1,15 +1,18 @@
 """
 train.py
 
-Fine-tune multilingual-e5 model, and evaluated using tag-based IDF similarity.
-Output is saved to: output/attempt_NN/model and output/attempt_NN/log.json
-    model contains saved SentenceTransformer
-    log.json contains training hyperparams and per-step loss
+Fine-tune bi-encoder (multilingual-e5-small) từ các file pairs CSV đã được cross-encoder chấm điểm.
+Output lưu tại: output/attempt_NN/model và output/attempt_NN/log.json
 """
 
+import argparse
+import json
 from datetime import datetime
 from pathlib import Path
+from typing import Callable
 
+import numpy as np
+import pandas as pd
 from datasets import Dataset
 from sentence_transformers import SentenceTransformer
 from sentence_transformers.losses import CosineSimilarityLoss
@@ -17,167 +20,191 @@ from sentence_transformers.sentence_transformer.trainer import SentenceTransform
 from sentence_transformers.training_args import SentenceTransformerTrainingArguments
 from transformers import TrainerCallback, TrainerControl, TrainerState
 
-from data_for_model import get_data_for_model
+from config import BASE_MODEL, MAX_SEQ_LENGTH, RAW_PATH, SEED
+from data_for_model import load_raw_posts
 from output_manager import get_next_attempt_dir, list_attempts, save_log
-from tag_similarity import build_pairs, get_tag_counts
+from text_utils import student_text, with_prefix
 
-BASE_MODEL   = "intfloat/multilingual-e5-small"
-EPOCHS       = 5
-BATCH_SIZE   = 8
-LR           = 2e-5
 WARMUP_RATIO = 0.1
 
 
-def post_to_text(post: dict) -> str:
-    comments = " ".join(post.get("comments", []))
-    return f"{post['title']}. {post['body']} {comments}".strip()
+def make_label_fn(train_scores: np.ndarray, mode: str) -> Callable[[np.ndarray], np.ndarray]:
+    train_arr = np.asarray(train_scores, dtype=float)
+    if mode == "rank":
+        sorted_train = np.sort(train_arr)
+        n = len(sorted_train)
+        return lambda x: np.searchsorted(sorted_train, np.asarray(x, dtype=float)) / n
+    if mode == "sigmoid":
+        return lambda x: 1.0 / (1.0 + np.exp(-np.clip(np.asarray(x, dtype=float), -50.0, 50.0)))
+    if mode == "minmax":
+        lo, hi = float(np.min(train_arr)), float(np.max(train_arr))
+        if hi > lo:
+            return lambda x: np.clip((np.asarray(x, dtype=float) - lo) / (hi - lo), 0.0, 1.0)
+        return lambda x: np.zeros(len(x), dtype=float)
+    raise ValueError(f"label-mode không hợp lệ: {mode}")
+
+
+def load_checked_pairs(paths: list[Path], expected_region: str) -> pd.DataFrame:
+    frames = []
+    for p in paths:
+        meta_path = p.with_suffix(".meta.json")
+        if not meta_path.exists():
+            raise FileNotFoundError(f"Thiếu file meta đi kèm: {meta_path}")
+        with open(meta_path, encoding="utf-8") as f:
+            meta = json.load(f)
+        if meta.get("region") != expected_region:
+            raise ValueError(f"{p} thuộc vùng '{meta.get('region')}', yêu cầu '{expected_region}'.")
+        if not meta.get("scored"):
+            raise ValueError(f"{p} chưa được chấm điểm (scored != true). Hãy chạy score_pairs.py trước.")
+        df = pd.read_csv(p)
+        if df["score"].isna().any():
+            raise ValueError(f"{p} có giá trị NaN trong cột score.")
+        frames.append(df[["id1", "id2", "score"]])
+    return pd.concat(frames, ignore_index=True)
+
+
+def dedupe_pairs(df: pd.DataFrame) -> pd.DataFrame:
+    seen: set[tuple[int, int]] = set()
+    keep_idx: list[int] = []
+    for i, (a, b) in enumerate(zip(df["id1"].astype(int), df["id2"].astype(int))):
+        key = (min(a, b), max(a, b))
+        if key not in seen:
+            seen.add(key)
+            keep_idx.append(i)
+    return df.iloc[keep_idx].reset_index(drop=True)
+
+
+def build_hf_dataset(df: pd.DataFrame, texts: dict[int, str], labels: np.ndarray) -> Dataset:
+    return Dataset.from_dict({
+        "sentence1": [texts[int(a)] for a in df["id1"]],
+        "sentence2": [texts[int(b)] for b in df["id2"]],
+        "label": [float(v) for v in labels],
+    })
 
 
 class StepLogger(TrainerCallback):
     def __init__(self, attempt_dir: Path, meta_info: dict):
         self.attempt_dir = attempt_dir
-        self.meta_info   = meta_info
+        self.meta_info = meta_info
         self.entries: list[dict] = []
-        # Khởi tạo file log.json ngay lập tức với metadata
         self.flush()
 
-    def on_log(
-        self,
-        args,
-        state: TrainerState,
-        control: TrainerControl,
-        logs: dict = None,
-        **kwargs,
-    ):
+    def on_log(self, args, state: TrainerState, control: TrainerControl, logs: dict = None, **kwargs):
         if not logs:
             return
-
         entry = {
-            "step":  state.global_step,
+            "step": state.global_step,
             "epoch": round(state.epoch, 3) if state.epoch is not None else None,
         }
-        if "loss" in logs:
-            entry["loss"] = round(logs["loss"], 6)
-        if "eval_loss" in logs:
-            entry["eval_loss"] = round(logs["eval_loss"], 6)
+        for key, digits in (("loss", 6), ("eval_loss", 6)):
+            if key in logs:
+                entry[key] = round(logs[key], digits)
         if "learning_rate" in logs:
             entry["learning_rate"] = logs["learning_rate"]
-
         self.entries.append(entry)
 
-        # In thông tin ra terminal
-        display_parts = [f"  step {entry['step']:>4}"]
+        parts = [f"  step {entry['step']:>4}"]
         if entry.get("epoch") is not None:
-            display_parts.append(f"epoch {entry['epoch']}")
-        if "loss" in entry:
-            display_parts.append(f"loss {entry['loss']:.6f}")
-        if "eval_loss" in entry:
-            display_parts.append(f"eval_loss {entry['eval_loss']:.6f}")
-        print(" | ".join(display_parts))
-
-        # Cập nhật thời gian thực vào file log.json
+            parts.append(f"epoch {entry['epoch']}")
+        for key in ("loss", "eval_loss"):
+            if key in entry:
+                parts.append(f"{key} {entry[key]:.6f}")
+        print(" | ".join(parts))
         self.flush()
 
     def flush(self):
-        log_data = {
-            **self.meta_info,
-            "training_steps": self.entries,
-        }
-        save_log(self.attempt_dir, log_data)
+        save_log(self.attempt_dir, {**self.meta_info, "training_steps": self.entries})
 
 
-def train():
-    #prepare dir
+def train() -> None:
+    parser = argparse.ArgumentParser(description="Train bi-encoder từ các file pairs đã chấm điểm.")
+    parser.add_argument("--data", type=Path, nargs="+", required=True)
+    parser.add_argument("--eval-data", type=Path, nargs="+", default=[])
+    parser.add_argument("--epochs", type=int, default=3)
+    parser.add_argument("--batch-size", type=int, default=32)
+    parser.add_argument("--lr", type=float, default=2e-5)
+    parser.add_argument("--label-mode", choices=["rank", "sigmoid", "minmax"], default="rank")
+    parser.add_argument("--no-comments", action="store_true")
+    parser.add_argument("--fp16", action="store_true")
+    args = parser.parse_args()
+
+    raw_train_df = load_checked_pairs(args.data, expected_region="train")
+    train_df = dedupe_pairs(raw_train_df)
+    print(f"Train pairs: {len(raw_train_df)} -> sau dedupe: {len(train_df)}")
+
+    eval_df = None
+    if args.eval_data:
+        raw_eval_df = load_checked_pairs(args.eval_data, expected_region="test")
+        eval_df = dedupe_pairs(raw_eval_df)
+        print(f"Eval pairs : {len(raw_eval_df)} -> sau dedupe: {len(eval_df)}")
+
+    include_comments = not args.no_comments
     prev = list_attempts()
-    if prev:
-        print("Existing attempts:")
-        for p in prev:
-            print(f"  {p.name}")
-    else:
-        print("No previous attempts found.")
-
+    print("Existing attempts:", ", ".join(p.name for p in prev) if prev else "none")
     attempt_dir = get_next_attempt_dir()
-    model_dir   = attempt_dir / "model"
+    model_dir = attempt_dir / "model"
+    print(f"\n{'='*52}\n  Starting: {attempt_dir.name} | {datetime.now():%Y-%m-%d %H:%M:%S}\n{'='*52}\n")
 
-    print(f"\n{'='*52}")
-    print(f"  Starting: {attempt_dir.name}")
-    print(f"  Time    : {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
-    print(f"{'='*52}\n")
+    label_fn = make_label_fn(train_df["score"].to_numpy(), args.label_mode)
+    posts = load_raw_posts(RAW_PATH)
+    needed_ids = set(train_df["id1"].astype(int)).union(train_df["id2"].astype(int))
+    if eval_df is not None:
+        needed_ids.update(eval_df["id1"].astype(int))
+        needed_ids.update(eval_df["id2"].astype(int))
 
-    #prepare data
-    data       = get_data_for_model()
-    tag_counts = get_tag_counts(data)
-    n_posts    = len(data)
-    pairs      = build_pairs(data, tag_counts)
+    texts = {pid: with_prefix(student_text(posts[pid], include_comments)) for pid in needed_ids}
+    train_dataset = build_hf_dataset(train_df, texts, label_fn(train_df["score"].to_numpy()))
+    eval_dataset = (
+        build_hf_dataset(eval_df, texts, label_fn(eval_df["score"].to_numpy()))
+        if eval_df is not None else None
+    )
 
-    print(f"Posts : {n_posts}")
-    print(f"Tags  : {tag_counts}\n")
-
-    texts   = [post_to_text(p) for p in data]
-    dataset = Dataset.from_dict({
-        "sentence1": [texts[a] for a, _, _ in pairs],
-        "sentence2": [texts[b] for _, b, _ in pairs],
-        "label":     [float(s) for _, _, s in pairs],
-    })
-
-    score_vals = [s for _, _, s in pairs]
-    print(f"Training pairs : {len(pairs)}")
-    print(f"Score range    : [{min(score_vals):.3f}, {max(score_vals):.3f}]")
-    print(f"Non-zero pairs : {sum(1 for s in score_vals if s > 0)}\n")
-
-    #initialize model and loss
-    print(f"Loading model  : {BASE_MODEL}")
+    print(f"Loading model: {BASE_MODEL}")
     model = SentenceTransformer(BASE_MODEL)
-    loss  = CosineSimilarityLoss(model)
+    model.max_seq_length = MAX_SEQ_LENGTH
+    loss = CosineSimilarityLoss(model)
 
-    training_args = SentenceTransformerTrainingArguments(
+    ta_kwargs = dict(
         output_dir=str(attempt_dir / "checkpoints"),
-        num_train_epochs=EPOCHS,
-        per_device_train_batch_size=BATCH_SIZE,
-        learning_rate=LR,
+        num_train_epochs=args.epochs,
+        per_device_train_batch_size=args.batch_size,
+        learning_rate=args.lr,
         warmup_ratio=WARMUP_RATIO,
-        logging_steps=1,
+        logging_steps=50,
         save_strategy="epoch",
         save_total_limit=2,
-        fp16=False,
+        fp16=args.fp16,
         report_to="none",
+        seed=SEED,
     )
+    if eval_dataset is not None:
+        ta_kwargs["eval_strategy"] = "epoch"
+    training_args = SentenceTransformerTrainingArguments(**ta_kwargs)
 
     meta_info = {
-        "attempt":        attempt_dir.name,
-        "timestamp":      datetime.now().isoformat(),
-        "base_model":     BASE_MODEL,
-        "epochs":         EPOCHS,
-        "batch_size":     BATCH_SIZE,
-        "learning_rate":  LR,
-        "warmup_ratio":   WARMUP_RATIO,
-        "n_posts":        n_posts,
-        "n_pairs":        len(pairs),
-        "tag_counts":     tag_counts,
+        "attempt": attempt_dir.name, "timestamp": datetime.now().isoformat(),
+        "base_model": BASE_MODEL, "epochs": args.epochs, "batch_size": args.batch_size,
+        "learning_rate": args.lr, "warmup_ratio": WARMUP_RATIO, "n_posts": len(posts),
+        "data_files": [str(p) for p in args.data], "eval_files": [str(p) for p in args.eval_data],
+        "n_pairs_raw": len(raw_train_df), "n_pairs": len(train_df),
+        "label_mode": args.label_mode, "include_comments": include_comments,
+        "max_seq_length": MAX_SEQ_LENGTH, "seed": SEED,
     }
-
     logger = StepLogger(attempt_dir, meta_info)
-    print(f"Log initialized: {attempt_dir / 'log.json'}\n")
-
     trainer = SentenceTransformerTrainer(
-        model=model,
-        args=training_args,
-        train_dataset=dataset,
-        loss=loss,
-        callbacks=[logger],
+        model=model, args=training_args, train_dataset=train_dataset,
+        eval_dataset=eval_dataset, loss=loss, callbacks=[logger],
     )
 
-    #train
     try:
         print("Training...\n")
         trainer.train()
     except KeyboardInterrupt:
-        print("\nTraining Interuppted. Saving current state...")
+        print("\nTraining Interrupted. Saving current state...")
     finally:
         model.save(str(model_dir))
-        print(f"\nModel saved : {model_dir}")
         logger.flush()
-        print(f"Log saved   : {attempt_dir / 'log.json'}\n")
+        print(f"\nModel saved: {model_dir}\nLog saved  : {attempt_dir / 'log.json'}\n")
 
 
 if __name__ == "__main__":
