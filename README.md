@@ -45,7 +45,7 @@ Chạy từ thư mục gốc dự án bằng `python -m ...`:
    ```bash
    python -m src.dataset.score_pairs
    ```
-4. **Huấn luyện bi-encoder** từ `data/labeled.parquet` (tự tách `region == "train"` để train và `region == "test"` để eval; thêm `--balance` nếu muốn cân bằng theo bin điểm, `--fp16` khi chạy GPU):
+4. **Huấn luyện bi-encoder** từ `data/labeled.parquet` (tự tách `region == "train"` để train và `region == "test"` để eval; thêm `--balance` nếu muốn cân bằng theo bin điểm, `--fp16` khi chạy GPU, mặc định lưu checkpoint mỗi `1000` step và có thể nối tiếp bằng `--resume attempt_01`):
    ```bash
    python -m src.modeling.train --fp16
    ```

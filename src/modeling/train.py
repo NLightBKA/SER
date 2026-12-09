@@ -20,7 +20,7 @@ from transformers import TrainerCallback, TrainerControl, TrainerState
 
 from src.common.posts import load_raw_posts, read_pairs_df
 from src.common.text import student_text, with_prefix
-from src.config import BASE_MODEL, MAX_SEQ_LENGTH, LABELED_PATH, RAW_PATH, SEED
+from src.config import BASE_MODEL, MAX_SEQ_LENGTH, LABELED_PATH, OUTPUT_DIR, RAW_PATH, SEED
 from src.modeling.artifacts import get_next_attempt_dir, list_attempts, save_log
 
 WARMUP_RATIO = 0.1
@@ -112,11 +112,34 @@ def build_hf_dataset(df: pd.DataFrame, texts: dict[int, str], labels: np.ndarray
     })
 
 
+def _resolve_resume(resume_arg: str) -> tuple[Path, Path, list[dict]]:
+    p = Path(resume_arg)
+    if p.is_dir() and p.name.startswith("checkpoint-"):
+        ckpt_dir = p
+        attempt_dir = p.parent.parent
+    else:
+        attempt_dir = p if p.is_dir() else (OUTPUT_DIR / resume_arg)
+        ckpt_root = attempt_dir / "checkpoints"
+        ckpts = sorted(
+            (d for d in ckpt_root.glob("checkpoint-*") if d.is_dir()),
+            key=lambda d: int(d.name.split("-")[-1]),
+        )
+        if not ckpts:
+            raise FileNotFoundError(f"Không tìm thấy checkpoint-* trong {ckpt_root}.")
+        ckpt_dir = ckpts[-1]
+    prior_entries: list[dict] = []
+    log_path = attempt_dir / "log.json"
+    if log_path.exists():
+        with open(log_path, encoding="utf-8") as f:
+            prior_entries = json.load(f).get("training_steps", [])
+    return attempt_dir, ckpt_dir, prior_entries
+
+
 class StepLogger(TrainerCallback):
-    def __init__(self, attempt_dir: Path, meta_info: dict):
+    def __init__(self, attempt_dir: Path, meta_info: dict, initial_entries: list[dict] | None = None):
         self.attempt_dir = attempt_dir
         self.meta_info = meta_info
-        self.entries: list[dict] = []
+        self.entries: list[dict] = list(initial_entries or [])
         self.flush()
 
     def on_log(self, args, state: TrainerState, control: TrainerControl, logs: dict = None, **kwargs):
@@ -157,6 +180,8 @@ def train() -> None:
     parser.add_argument("--no-comments", action="store_true")
     parser.add_argument("--fp16", action="store_true")
     parser.add_argument("--balance", action="store_true", help="Cân bằng tập train theo 5 bin điểm (undersample bin vượt median).")
+    parser.add_argument("--save-steps", type=int, default=1000, help="Lưu checkpoint định kỳ mỗi N step (0 = theo epoch).")
+    parser.add_argument("--resume", type=str, default=None, help="Tên attempt (vd attempt_01) hoặc đường dẫn checkpoint để train tiếp.")
     args = parser.parse_args()
 
     raw_train_df = load_checked_pairs(args.data, expected_region="train")
@@ -175,7 +200,12 @@ def train() -> None:
     include_comments = not args.no_comments
     prev = list_attempts()
     print("Existing attempts:", ", ".join(p.name for p in prev) if prev else "none")
-    attempt_dir = get_next_attempt_dir()
+    if args.resume:
+        attempt_dir, resume_ckpt, prior_entries = _resolve_resume(args.resume)
+        print(f"Resuming {attempt_dir.name} từ {resume_ckpt}")
+    else:
+        attempt_dir = get_next_attempt_dir()
+        resume_ckpt, prior_entries = None, []
     model_dir = attempt_dir / "model"
     print(f"\n{'='*52}\n  Starting: {attempt_dir.name} | {datetime.now():%Y-%m-%d %H:%M:%S}\n{'='*52}\n")
 
@@ -205,12 +235,14 @@ def train() -> None:
         learning_rate=args.lr,
         warmup_ratio=WARMUP_RATIO,
         logging_steps=50,
-        save_strategy="epoch",
+        save_strategy="steps" if args.save_steps > 0 else "epoch",
         save_total_limit=2,
         fp16=args.fp16,
         report_to="none",
         seed=SEED,
     )
+    if args.save_steps > 0:
+        ta_kwargs["save_steps"] = args.save_steps
     if eval_dataset is not None:
         ta_kwargs["eval_strategy"] = "epoch"
     training_args = SentenceTransformerTrainingArguments(**ta_kwargs)
@@ -224,7 +256,7 @@ def train() -> None:
         "label_mode": args.label_mode, "include_comments": include_comments,
         "max_seq_length": MAX_SEQ_LENGTH, "seed": SEED,
     }
-    logger = StepLogger(attempt_dir, meta_info)
+    logger = StepLogger(attempt_dir, meta_info, initial_entries=prior_entries)
     trainer = SentenceTransformerTrainer(
         model=model, args=training_args, train_dataset=train_dataset,
         eval_dataset=eval_dataset, loss=loss, callbacks=[logger],
@@ -232,7 +264,7 @@ def train() -> None:
 
     try:
         print("Training...\n")
-        trainer.train()
+        trainer.train(resume_from_checkpoint=str(resume_ckpt) if resume_ckpt else None)
     except KeyboardInterrupt:
         print("\nTraining Interrupted. Saving current state...")
     finally:
