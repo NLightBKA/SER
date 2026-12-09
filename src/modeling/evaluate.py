@@ -7,9 +7,9 @@ import pandas as pd
 from scipy.stats import spearmanr
 from sentence_transformers import SentenceTransformer
 
-from src.common.posts import load_raw_posts
+from src.common.posts import load_raw_posts, read_pairs_df
 from src.common.text import student_text, with_prefix
-from src.config import BASE_MODEL, EMBED_BATCH, MAX_SEQ_LENGTH, OUTPUT_DIR, RAW_PATH
+from src.config import BASE_MODEL, EMBED_BATCH, LABELED_PATH, MAX_SEQ_LENGTH, OUTPUT_DIR, RAW_PATH
 
 
 def eval_model(
@@ -44,11 +44,16 @@ def eval_model(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Đánh giá Spearman trên tập TEST.")
-    parser.add_argument("--eval-data", type=Path, required=True)
+    parser.add_argument("--eval-data", type=Path, default=LABELED_PATH)
+    parser.add_argument("--region", choices=["test", "train", "all"], default="test")
     parser.add_argument("--attempts", nargs="*", default=[])
     args = parser.parse_args()
 
-    df = pd.read_csv(args.eval_data)
+    df = read_pairs_df(args.eval_data)
+    if "region" in df.columns and args.region != "all":
+        df = df[df["region"] == args.region]
+    if len(df) == 0:
+        raise ValueError(f"Không có cặp nào để đánh giá (region={args.region}) trong {args.eval_data}.")
     if df["score"].isna().any():
         raise ValueError(f"{args.eval_data} có giá trị NaN trong cột score.")
 
@@ -65,7 +70,8 @@ def main() -> None:
         systems.append((att, str(att_dir / "model"), inc_comments))
 
     n_pairs = len(df)
-    print(f"\n{'System':<42} | {'Spearman':>8} | {'n_pairs':>7}")
+    print(f"\nEval file: {args.eval_data} (region={args.region}, n_pairs={n_pairs})")
+    print(f"{'System':<42} | {'Spearman':>8} | {'n_pairs':>7}")
     print("-" * 64)
     for name, model_ref, inc_comments in systems:
         rho = eval_model(model_ref, df, posts, inc_comments)

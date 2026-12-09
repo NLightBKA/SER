@@ -18,9 +18,9 @@ from sentence_transformers.sentence_transformer.trainer import SentenceTransform
 from sentence_transformers.training_args import SentenceTransformerTrainingArguments
 from transformers import TrainerCallback, TrainerControl, TrainerState
 
-from src.common.posts import load_raw_posts
+from src.common.posts import load_raw_posts, read_pairs_df
 from src.common.text import student_text, with_prefix
-from src.config import BASE_MODEL, MAX_SEQ_LENGTH, RAW_PATH, SEED
+from src.config import BASE_MODEL, MAX_SEQ_LENGTH, LABELED_PATH, RAW_PATH, SEED
 from src.modeling.artifacts import get_next_attempt_dir, list_attempts, save_log
 
 WARMUP_RATIO = 0.1
@@ -42,25 +42,30 @@ def make_label_fn(train_scores: np.ndarray, mode: str) -> Callable[[np.ndarray],
     raise ValueError(f"label-mode không hợp lệ: {mode}")
 
 
-def load_checked_pairs(paths: list[Path], expected_region: str) -> pd.DataFrame:
+def load_checked_pairs(paths: list[Path], expected_region: str, required: bool = True) -> pd.DataFrame:
     frames = []
     for p in paths:
         meta_path = p.with_suffix(".meta.json")
-        if not meta_path.exists():
-            raise FileNotFoundError(f"Thiếu file meta đi kèm: {meta_path}")
-        with open(meta_path, encoding="utf-8") as f:
-            meta = json.load(f)
-        if meta.get("region") != expected_region:
-            raise ValueError(f"{p} thuộc vùng '{meta.get('region')}', yêu cầu '{expected_region}'.")
-        if not meta.get("scored"):
+        if meta_path.exists():
+            with open(meta_path, encoding="utf-8") as f:
+                meta = json.load(f)
+            if "region" in meta and meta["region"] != expected_region:
+                raise ValueError(f"{p} thuộc vùng '{meta['region']}', yêu cầu '{expected_region}'.")
+        df = read_pairs_df(p)
+        if "region" in df.columns:
+            df = df[df["region"] == expected_region]
+        if len(df) == 0:
+            continue
+        if df["score"].isna().any():
             raise ValueError(
-                f"{p} chưa được chấm điểm (scored != true). "
+                f"{p} có cặp vùng '{expected_region}' chưa chấm điểm (NaN). "
                 "Hãy chạy `python -m src.dataset.score_pairs` trước."
             )
-        df = pd.read_csv(p)
-        if df["score"].isna().any():
-            raise ValueError(f"{p} có giá trị NaN trong cột score.")
         frames.append(df[["id1", "id2", "score"]])
+    if not frames:
+        if required:
+            raise ValueError(f"Không tìm thấy cặp nào thuộc vùng '{expected_region}' trong {[str(p) for p in paths]}.")
+        return pd.DataFrame(columns=["id1", "id2", "score"])
     return pd.concat(frames, ignore_index=True)
 
 
@@ -73,6 +78,30 @@ def dedupe_pairs(df: pd.DataFrame) -> pd.DataFrame:
             seen.add(key)
             keep_idx.append(i)
     return df.iloc[keep_idx].reset_index(drop=True)
+
+
+def balance_by_score(df: pd.DataFrame, n_bins: int = 5, seed: int = SEED) -> pd.DataFrame:
+    if len(df) == 0:
+        return df
+    scores = df["score"].to_numpy(dtype=float)
+    lo, hi = float(np.min(scores)), float(np.max(scores))
+    if hi <= lo:
+        return df
+    edges = np.linspace(lo, hi, n_bins + 1)
+    bin_ids = np.clip(np.digitize(scores, edges[1:-1], right=False), 0, n_bins - 1)
+    counts = [int(np.sum(bin_ids == b)) for b in range(n_bins)]
+    cap = int(np.median([c for c in counts if c > 0]))
+
+    rng = np.random.default_rng(seed)
+    parts = []
+    for b in range(n_bins):
+        idx = np.flatnonzero(bin_ids == b)
+        if len(idx) > cap:
+            idx = rng.choice(idx, size=cap, replace=False)
+        if len(idx):
+            parts.append(df.iloc[idx])
+    out = pd.concat(parts, ignore_index=True)
+    return out.sample(frac=1.0, random_state=seed).reset_index(drop=True)
 
 
 def build_hf_dataset(df: pd.DataFrame, texts: dict[int, str], labels: np.ndarray) -> Dataset:
@@ -119,24 +148,28 @@ class StepLogger(TrainerCallback):
 
 def train() -> None:
     parser = argparse.ArgumentParser(description="Train bi-encoder từ các file pairs đã chấm điểm.")
-    parser.add_argument("--data", type=Path, nargs="+", required=True)
-    parser.add_argument("--eval-data", type=Path, nargs="+", default=[])
+    parser.add_argument("--data", type=Path, nargs="+", default=[LABELED_PATH])
+    parser.add_argument("--eval-data", type=Path, nargs="*", default=[])
     parser.add_argument("--epochs", type=int, default=3)
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--lr", type=float, default=2e-5)
     parser.add_argument("--label-mode", choices=["rank", "sigmoid", "minmax"], default="rank")
     parser.add_argument("--no-comments", action="store_true")
     parser.add_argument("--fp16", action="store_true")
+    parser.add_argument("--balance", action="store_true", help="Cân bằng tập train theo 5 bin điểm (undersample bin vượt median).")
     args = parser.parse_args()
 
     raw_train_df = load_checked_pairs(args.data, expected_region="train")
     train_df = dedupe_pairs(raw_train_df)
     print(f"Train pairs: {len(raw_train_df)} -> sau dedupe: {len(train_df)}")
+    if args.balance:
+        train_df = balance_by_score(train_df, seed=SEED)
+        print(f"Sau --balance: {len(train_df)} cặp")
 
-    eval_df = None
-    if args.eval_data:
-        raw_eval_df = load_checked_pairs(args.eval_data, expected_region="test")
-        eval_df = dedupe_pairs(raw_eval_df)
+    eval_paths = args.eval_data if args.eval_data else args.data
+    raw_eval_df = load_checked_pairs(eval_paths, expected_region="test", required=bool(args.eval_data))
+    eval_df = dedupe_pairs(raw_eval_df) if len(raw_eval_df) else None
+    if eval_df is not None:
         print(f"Eval pairs : {len(raw_eval_df)} -> sau dedupe: {len(eval_df)}")
 
     include_comments = not args.no_comments
@@ -187,7 +220,7 @@ def train() -> None:
         "base_model": BASE_MODEL, "epochs": args.epochs, "batch_size": args.batch_size,
         "learning_rate": args.lr, "warmup_ratio": WARMUP_RATIO, "n_posts": len(posts),
         "data_files": [str(p) for p in args.data], "eval_files": [str(p) for p in args.eval_data],
-        "n_pairs_raw": len(raw_train_df), "n_pairs": len(train_df),
+        "n_pairs_raw": len(raw_train_df), "n_pairs": len(train_df), "balanced": args.balance,
         "label_mode": args.label_mode, "include_comments": include_comments,
         "max_seq_length": MAX_SEQ_LENGTH, "seed": SEED,
     }

@@ -58,11 +58,43 @@ def load_raw_posts(path: Path | str = RAW_PATH) -> list[dict]:
 
 
 def file_sha256(path: Path | str = RAW_PATH) -> str:
+    path = Path(path)
     h = hashlib.sha256()
-    with open(path, "rb") as f:
-        while chunk := f.read(1 << 20):
-            h.update(chunk)
+    files = (
+        sorted(p for p in path.rglob("*.parquet") if p.is_file())
+        if path.is_dir()
+        else [path]
+    )
+    if not files:
+        raise FileNotFoundError(f"Không tìm thấy dữ liệu để tính SHA256 tại: {path}")
+    for fp in files:
+        if path.is_dir():
+            h.update(fp.relative_to(path).as_posix().encode("utf-8"))
+        with open(fp, "rb") as f:
+            while chunk := f.read(1 << 20):
+                h.update(chunk)
     return h.hexdigest()
+
+
+def read_pairs_df(path: Path | str) -> pd.DataFrame:
+    p = Path(path)
+    if p.suffix.lower() == ".parquet":
+        return pd.read_parquet(p)
+    return pd.read_csv(p)
+
+
+def write_pairs_df(df: pd.DataFrame, path: Path | str) -> None:
+    import os
+
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    suffix = p.suffix.lower()
+    tmp = p.with_suffix(f".tmp{suffix}")
+    if suffix == ".parquet":
+        df.to_parquet(tmp, index=False)
+    else:
+        df.to_csv(tmp, index=False)
+    os.replace(tmp, p)
 
 
 def load_order(path: Path | str = ORDER_PATH) -> dict:
