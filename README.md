@@ -1,6 +1,6 @@
 # SERecommender
 
-Huấn luyện bi-encoder `intfloat/multilingual-e5-small` để độ tương đồng cosine giữa hai bài đăng StackOverflow xấp xỉ điểm liên quan do teacher (`BAAI/bge-large-en-v1.5`) chấm.
+Huấn luyện bi-encoder `intfloat/multilingual-e5-small` để độ tương đồng cosine giữa hai bài đăng StackOverflow xấp xỉ điểm liên quan do teacher (`BAAI/bge-base-en-v1.5`) chấm.
 
 ## Cấu trúc mã nguồn
 
@@ -14,7 +14,7 @@ src/
 │   ├── prepare.py             # Tạo data/shuffle_order.json cố định
 │   ├── tags.py                # Đếm tag, IDF và tìm ứng viên theo tag hiếm
 │   ├── make_pairs.py          # Sinh cặp đa nguồn và lưu vào data/labeled.parquet
-│   └── score_pairs.py         # Chấm điểm cosine bằng teacher model (BAAI/bge-large-en-v1.5)
+│   └── score_pairs.py         # Chấm điểm cosine bằng teacher model (BAAI/bge-base-en-v1.5)
 └── modeling/                  # Huấn luyện và đánh giá mô hình
     ├── artifacts.py           # Quản lý thư mục output/attempt_NN và log.json
     ├── train.py               # Fine-tune bi-encoder từ data/labeled.parquet
@@ -27,7 +27,7 @@ src/
 pip install -r requirements.txt
 ```
 
-> **Yêu cầu phần cứng:** Chạy trên dữ liệu thật cần **GPU** (Colab T4 là đủ cho bước encode ở `make_pairs` và `score_pairs`). CPU chỉ phù hợp để chạy thử trên `data/mock_posts.json` (100 bài).
+> **Yêu cầu phần cứng:** Chạy trên dữ liệu thật cần **GPU** (Colab T4 là đủ cho bước encode ở `make_pairs` và `score_pairs`, tự động bật FP16 khi có CUDA). CPU chỉ phù hợp để chạy thử trên `data/mock_posts.json` (100 bài).
 
 ## Quy trình 5 bước
 
@@ -41,13 +41,13 @@ Chạy từ thư mục gốc dự án bằng `python -m ...`:
    ```bash
    python -m src.dataset.make_pairs
    ```
-3. **Chấm điểm bằng teacher (`BAAI/bge-large-en-v1.5`)** (chỉ chấm những dòng chưa có `score`, tự chia lô `--chunk-size 200000` lưu checkpoint trực tiếp vào `data/labeled.parquet`):
+3. **Chấm điểm bằng teacher (`BAAI/bge-base-en-v1.5`)** (chỉ chấm những dòng chưa có `score`, tự chia lô `--chunk-size 100000` lưu checkpoint trực tiếp vào `data/labeled.parquet`):
    ```bash
    python -m src.dataset.score_pairs
    ```
-4. **Huấn luyện bi-encoder** từ `data/labeled.parquet` (tự tách `region == "train"` để train và `region == "test"` để eval; thêm `--balance` nếu muốn cân bằng theo bin điểm):
+4. **Huấn luyện bi-encoder** từ `data/labeled.parquet` (tự tách `region == "train"` để train và `region == "test"` để eval; thêm `--balance` nếu muốn cân bằng theo bin điểm, `--fp16` khi chạy GPU):
    ```bash
-   python -m src.modeling.train
+   python -m src.modeling.train --fp16
    ```
 5. **Đánh giá Spearman** trên tập TEST (hoặc truyền `--region all` để đánh giá toàn bộ):
    ```bash

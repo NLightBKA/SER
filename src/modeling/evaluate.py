@@ -4,6 +4,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import torch
 from scipy.stats import spearmanr
 from sentence_transformers import SentenceTransformer
 
@@ -27,6 +28,8 @@ def eval_model(
 
     model = SentenceTransformer(model_ref)
     model.max_seq_length = MAX_SEQ_LENGTH
+    if torch.cuda.is_available():
+        model.half()
     embs = model.encode(
         texts,
         batch_size=EMBED_BATCH,
@@ -37,7 +40,7 @@ def eval_model(
 
     idx1 = [id_to_pos[int(a)] for a in df["id1"]]
     idx2 = [id_to_pos[int(b)] for b in df["id2"]]
-    cos_sims = np.sum(embs[idx1] * embs[idx2], axis=1)
+    cos_sims = np.sum(embs[idx1].astype(np.float32) * embs[idx2].astype(np.float32), axis=1)
     rho, _ = spearmanr(cos_sims, df["score"].to_numpy(dtype=float))
     return float(rho)
 

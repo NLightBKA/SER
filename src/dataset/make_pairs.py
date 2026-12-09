@@ -201,6 +201,8 @@ def main() -> None:
 
     model = SentenceTransformer(BASE_MODEL)
     model.max_seq_length = MAX_SEQ_LENGTH
+    if torch.cuda.is_available():
+        model.half()
     for region, s, e in jobs:
         _build_region_pairs(posts, order, region, s, e, args, model, pair_map)
 

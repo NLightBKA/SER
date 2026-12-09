@@ -4,6 +4,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import torch
 from sentence_transformers import SentenceTransformer
 
 from src.common.posts import load_raw_posts, read_pairs_df, write_pairs_df
@@ -54,11 +55,14 @@ def main() -> None:
     if len(todo_idx) == 0:
         print(f"Tất cả {len(df)} cặp trong {labeled_path} đã có điểm score. Dùng --force nếu muốn chấm lại.")
         return
+    todo_idx = todo_idx[np.lexsort((df["id2"].to_numpy()[todo_idx], df["id1"].to_numpy()[todo_idx]))]
 
     posts = load_raw_posts(RAW_PATH)
     print(f"Loading teacher model: {TEACHER_MODEL} ({len(todo_idx)}/{len(df)} cặp cần chấm, chunk={args.chunk_size})...")
     model = SentenceTransformer(TEACHER_MODEL)
     model.max_seq_length = 512
+    if torch.cuda.is_available():
+        model.half()
 
     emb_cache: dict[int, np.ndarray] = {}
     score_col = df.columns.get_loc("score")
@@ -79,8 +83,8 @@ def main() -> None:
             for pid, vec in zip(needed, new_embs):
                 emb_cache[pid] = vec
 
-        e1 = np.vstack([emb_cache[int(a)] for a in sub["id1"]])
-        e2 = np.vstack([emb_cache[int(b)] for b in sub["id2"]])
+        e1 = np.vstack([emb_cache[int(a)] for a in sub["id1"]]).astype(np.float32)
+        e2 = np.vstack([emb_cache[int(b)] for b in sub["id2"]]).astype(np.float32)
         df.iloc[chunk_rows, score_col] = np.sum(e1 * e2, axis=1).astype(float)
 
         write_pairs_df(df, labeled_path)
