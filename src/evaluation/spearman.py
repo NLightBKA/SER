@@ -46,7 +46,7 @@ def eval_model(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Đánh giá Spearman trên tập TEST.")
+    parser = argparse.ArgumentParser(description="Evaluate Spearman correlation on the selected pair region.")
     parser.add_argument("--eval-data", type=Path, default=LABELED_PATH)
     parser.add_argument("--region", choices=["test", "train", "all"], default="test")
     parser.add_argument("--attempts", nargs="*", default=[])

@@ -30,6 +30,7 @@ from src.config import (
     MAX_SEQ_LENGTH,
     N_DENSE,
     N_DENSE_MID,
+    N_FAR,
     N_RANDOM,
     N_TAG,
     RAW_PATH,
@@ -38,19 +39,23 @@ from src.config import (
 )
 from src.dataset.tags import build_tag_index, compute_idf, get_tag_counts, tag_candidates
 
-_SRC_ORDER = {"dense": 0, "dense_mid": 1, "tag": 2, "random": 3}
+_SRC_ORDER = {"dense": 0, "dense_mid": 1, "tag": 2, "random": 3, "far": 4}
 
 
-def _dense_top_k(
+def _dense_candidates(
     q_ids: list[int],
     pool: list[int],
     pool_pos: dict[int, int],
     pool_embs: torch.Tensor,
     k_top: int,
-) -> list[list[int]]:
-    if k_top <= 0:
-        return [[] for _ in q_ids]
-    results: list[list[int]] = []
+    k_far: int,
+) -> tuple[list[list[int]], list[list[int]]]:
+    if k_top <= 0 and k_far <= 0:
+        empty = [[] for _ in q_ids]
+        return empty, empty
+
+    top_results: list[list[int]] = []
+    far_results: list[list[int]] = []
     for i in range(0, len(q_ids), 1024):
         q_chunk = q_ids[i : i + 1024]
         q_idx = [pool_pos[qid] for qid in q_chunk]
@@ -58,10 +63,23 @@ def _dense_top_k(
         rows = torch.arange(len(q_chunk), device=sim.device)
         cols = torch.tensor(q_idx, device=sim.device)
         sim[rows, cols] = float("-inf")
-        _, topk_idx = torch.topk(sim, k=k_top, dim=1)
-        for row_idx in topk_idx.cpu().tolist():
-            results.append([pool[idx] for idx in row_idx])
-    return results
+        if k_top > 0:
+            _, topk_idx = torch.topk(sim, k=k_top, dim=1)
+            top_results.extend(
+                [[pool[idx] for idx in row_idx] for row_idx in topk_idx.cpu().tolist()]
+            )
+        else:
+            top_results.extend([[] for _ in q_chunk])
+
+        if k_far > 0:
+            sim[rows, cols] = float("inf")
+            _, far_idx = torch.topk(sim, k=k_far, dim=1, largest=False)
+            far_results.extend(
+                [[pool[idx] for idx in row_idx] for row_idx in far_idx.cpu().tolist()]
+            )
+        else:
+            far_results.extend([[] for _ in q_chunk])
+    return top_results, far_results
 
 
 def _random_partners(q_id: int, pool: list[int], k: int, rng: random.Random) -> list[int]:
@@ -90,7 +108,13 @@ def _save_labeled(pair_map: dict[tuple[int, int], list], n_posts: int, args: arg
         "n_pairs": len(df),
         "region_counts": dict(Counter(df["region"])),
         "source_counts": dict(Counter(df["source"])),
-        "per_query": {"dense": args.n_dense, "dense_mid": args.n_dense_mid, "tag": args.n_tag, "random": args.n_random},
+        "per_query": {
+            "dense": args.n_dense,
+            "dense_mid": args.n_dense_mid,
+            "tag": args.n_tag,
+            "random": args.n_random,
+            "far": args.n_far,
+        },
         "scored": bool(df["score"].notna().all()) if len(df) else False,
         "n_scored": int(df["score"].notna().sum()),
         "teacher_model": None,
@@ -129,6 +153,7 @@ def _build_region_pairs(
 
     pool_pos = {pid: idx for idx, pid in enumerate(pool)}
     k_top = min(max(DENSE_MID_RANGE[1], args.n_dense), len(pool) - 1)
+    k_far = min(args.n_far, len(pool) - 1)
     tag_counts = get_tag_counts([posts[pid] for pid in pool])
     idf = compute_idf(tag_counts, len(pool))
     tag_index = build_tag_index(posts, pool)
@@ -138,9 +163,11 @@ def _build_region_pairs(
     for offset in range(0, len(q_ids), args.chunk_size):
         q_chunk = q_ids[offset : offset + args.chunk_size]
         rng = random.Random(f"{SEED}-{start + offset}-{start + offset + len(q_chunk)}")
-        dense_ranked = _dense_top_k(q_chunk, pool, pool_pos, pool_embs, k_top)
+        dense_ranked, far_ranked = _dense_candidates(
+            q_chunk, pool, pool_pos, pool_embs, k_top, k_far
+        )
 
-        for q_id, ranked in zip(q_chunk, dense_ranked):
+        for q_id, ranked, far_cands in zip(q_chunk, dense_ranked, far_ranked):
             dense_cands = ranked[: args.n_dense]
             dense_set = set(dense_cands)
             mid_pool = [pid for pid in ranked[mid_lo:mid_hi] if pid not in dense_set]
@@ -148,7 +175,13 @@ def _build_region_pairs(
             tag_cands = tag_candidates(q_id, posts, tag_index, idf, max_df, args.n_tag, rng)
             rand_cands = _random_partners(q_id, pool, args.n_random, rng)
 
-            for src, cands in (("dense", dense_cands), ("dense_mid", mid_cands), ("tag", tag_cands), ("random", rand_cands)):
+            for src, cands in (
+                ("dense", dense_cands),
+                ("dense_mid", mid_cands),
+                ("tag", tag_cands),
+                ("random", rand_cands),
+                ("far", far_cands),
+            ):
                 for partner in cands:
                     if partner == q_id or t_texts[q_id] == t_texts[partner]:
                         continue
@@ -172,10 +205,13 @@ def main() -> None:
     parser.add_argument("--n-dense-mid", type=int, default=N_DENSE_MID)
     parser.add_argument("--n-tag", type=int, default=N_TAG)
     parser.add_argument("--n-random", type=int, default=N_RANDOM)
+    parser.add_argument("--n-far", type=int, default=N_FAR, help="Số ứng viên xa nhất theo cosine E5 mỗi query (0 = tắt).")
     args = parser.parse_args()
 
     if (args.start is None) != (args.end is None):
         raise ValueError("Cần truyền cả --start và --end, hoặc bỏ trống cả hai để chạy toàn bộ.")
+    if args.n_far < 0:
+        raise ValueError("--n-far phải >= 0.")
 
     posts = load_raw_posts(RAW_PATH)
     order_info = load_order()

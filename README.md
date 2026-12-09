@@ -13,13 +13,19 @@ src/
 ├── dataset/                   # Xây dựng và chấm điểm bộ dữ liệu cặp
 │   ├── prepare.py             # Tạo data/shuffle_order.json cố định
 │   ├── tags.py                # Đếm tag, IDF và tìm ứng viên theo tag hiếm
-│   ├── make_pairs.py          # Sinh cặp đa nguồn và lưu vào data/labeled.parquet
+│   ├── make_pairs.py          # Sinh cặp dense/mid/tag/random/far
 │   └── score_pairs.py         # Chấm điểm cosine bằng teacher model (BAAI/bge-base-en-v1.5)
-└── modeling/                  # Huấn luyện và đánh giá mô hình
-    ├── artifacts.py           # Quản lý thư mục output/attempt_NN và log.json
-    ├── train.py               # Fine-tune bi-encoder từ data/labeled.parquet
-    └── evaluate.py            # Đánh giá Spearman trên tập TEST
+├── modeling/                  # Huấn luyện mô hình
+│   ├── artifacts.py           # Quản lý thư mục output/attempt_NN và log.json
+│   └── train.py               # Fine-tune bi-encoder từ data/labeled.parquet
+└── evaluation/                # Đánh giá Spearman và retrieval
+    ├── evaluate.py            # Precision@K, Recall@K, NDCG@K
+    ├── metrics.py             # Các hàm metric
+    ├── retrieval.py           # BM25, random và dense scoring
+    └── spearman.py            # Spearman trên tập TEST
 ```
+
+Gói `src/evaluation/` chứa đánh giá Spearman và retrieval metrics.
 
 ## Cài đặt
 
@@ -29,7 +35,7 @@ pip install -r requirements.txt
 
 > **Yêu cầu phần cứng:** Chạy trên dữ liệu thật cần **GPU** (Colab T4 là đủ cho bước encode ở `make_pairs` và `score_pairs`, tự động bật FP16 khi có CUDA). CPU chỉ phù hợp để chạy thử trên `data/mock_posts.json` (100 bài).
 
-## Quy trình 5 bước
+## Quy trình 6 bước
 
 Chạy từ thư mục gốc dự án bằng `python -m ...`:
 
@@ -37,7 +43,7 @@ Chạy từ thư mục gốc dự án bằng `python -m ...`:
    ```bash
    python -m src.dataset.prepare
    ```
-2. **Sinh cặp ứng viên** vào 1 file duy nhất `data/labeled.parquet` (mặc định sinh cả vùng `train` và `test`, tự chia lô `--chunk-size 50000` lưu checkpoint sau mỗi lô; có thể truyền `--start S --end E` để chạy từng phần rồi tự gộp vào cùng file):
+2. **Sinh cặp ứng viên** vào 1 file duy nhất `data/labeled.parquet` (thêm mặc định 5 ứng viên xa nhất theo cosine E5/query; đổi bằng `--n-far N`, dùng `--n-far 0` để tắt; tự chia lô `--chunk-size 50000` lưu checkpoint sau mỗi lô; có thể truyền `--start S --end E` để chạy từng phần rồi tự gộp vào cùng file):
    ```bash
    python -m src.dataset.make_pairs
    ```
@@ -51,8 +57,16 @@ Chạy từ thư mục gốc dự án bằng `python -m ...`:
    ```
 5. **Đánh giá Spearman** trên tập TEST (hoặc truyền `--region all` để đánh giá toàn bộ):
    ```bash
-   python -m src.modeling.evaluate --attempts attempt_01
+   python -m src.evaluation.spearman --attempts attempt_01
    ```
+6. **Đánh giá retrieval** với Precision@K, Recall@K và NDCG@K:
+   ```bash
+   python -m src.evaluation.evaluate --eval-data data/labeled1.parquet --region test --k 1 5 10 20 --attempts attempt_02
+   ```
+
+   Các baseline gồm BM25 trên title/body, random ranking và E5 gốc; có thể truyền nhiều attempt. Relevant cho Precision/Recall mặc định là teacher score `>= 0.8` (đổi bằng `--relevance-threshold`). NDCG dùng teacher score liên tục làm gain. Có thể lưu bảng kết quả bằng `--output output/retrieval_metrics.csv`.
+
+   Candidate pool chỉ gồm các pair đã được sinh và gán nhãn trong file test; mỗi pair được coi là hai chiều. Vì vậy Recall@K là recall trên **candidate pool đã gán nhãn**, không phải trên toàn bộ corpus; Recall được lấy trung bình trên query có ít nhất một candidate đạt ngưỡng. Random ranking là sanity baseline trên cùng candidate pool; không dùng teacher score làm baseline xếp hạng vì sẽ rò rỉ ground truth.
 
 ## Cấu trúc dữ liệu
 

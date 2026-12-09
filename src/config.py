@@ -18,7 +18,7 @@ MAX_WORDS      = 256                              # Số từ tối đa khi cắ
 MAX_SEQ_LENGTH = 256                              # Độ dài token tối đa của student model
 
 # Số cặp sinh ra cho mỗi query theo từng nguồn (xem src/dataset/make_pairs.py)
-N_DENSE, N_DENSE_MID, N_TAG, N_RANDOM = 10, 5, 5, 5
+N_DENSE, N_DENSE_MID, N_TAG, N_RANDOM, N_FAR = 10, 5, 5, 5, 5
 DENSE_MID_RANGE = (10, 50)                        # Khoảng rank [10, 50) của dense retrieval cho cặp trung bình
 TAG_MAX_DF_FRAC = 0.01                            # Ngưỡng tag hiếm: df <= max(10, 1% kích thước pool)
 
