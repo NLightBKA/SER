@@ -1,1 +1,1 @@
-"""Bi-encoder training, evaluation, and attempt artifact management."""
+"""Bi-encoder training and attempt artifact management."""

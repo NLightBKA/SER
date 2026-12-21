@@ -5,8 +5,8 @@ from pathlib import Path
 import pandas as pd
 
 from src.common.posts import load_raw_posts, read_pairs_df
-from src.config import BASE_MODEL, LABELED_PATH, OUTPUT_DIR, RAW_PATH, SEED
-from src.evaluation.metrics import evaluate_rankings
+from src.config import BASE_MODEL, OUTPUT_DIR, RAW_PATH, SEED, TEST_PAIRS_PATH
+from src.evaluation.metrics import bootstrap_rankings, evaluate_rankings
 from src.evaluation.retrieval import (
     bm25_candidate_scores,
     build_candidate_graph,
@@ -43,25 +43,50 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description="Evaluate retrieval with Precision@K, Recall@K, and NDCG@K."
     )
-    parser.add_argument("--eval-data", type=Path, default=LABELED_PATH)
+    parser.add_argument("--eval-data", type=Path, default=TEST_PAIRS_PATH)
     parser.add_argument("--region", choices=["test", "train", "all"], default="test")
     parser.add_argument("--k", nargs="+", type=int, default=[1, 5, 10, 20])
     parser.add_argument("--relevance-threshold", type=float, default=0.8)
     parser.add_argument("--attempts", nargs="*", default=[])
     parser.add_argument("--seed", type=int, default=SEED)
     parser.add_argument("--output", type=Path, help="Optional CSV path for the metric table.")
+    parser.add_argument(
+        "--bootstrap-samples",
+        type=int,
+        default=1000,
+        help="Number of query-level bootstrap samples; use 0 to disable.",
+    )
+    parser.add_argument(
+        "--confidence-level",
+        type=float,
+        default=0.95,
+        help="Confidence level for percentile bootstrap intervals.",
+    )
+    parser.add_argument(
+        "--bootstrap-output",
+        type=Path,
+        help="Optional CSV path for metric intervals and paired differences.",
+    )
     args = parser.parse_args()
 
     if not args.k or any(k <= 0 for k in args.k):
         raise ValueError("All K values must be positive integers.")
+    if args.bootstrap_samples < 0:
+        raise ValueError("--bootstrap-samples must be zero or a positive integer.")
+    if not 0.0 < args.confidence_level < 1.0:
+        raise ValueError("--confidence-level must be between 0 and 1.")
+    if args.bootstrap_output and args.bootstrap_samples == 0:
+        raise ValueError("--bootstrap-output requires --bootstrap-samples greater than zero.")
 
     pairs = read_pairs_df(args.eval_data)
     graph = build_candidate_graph(pairs, region=args.region)
     posts = load_raw_posts(RAW_PATH)
 
     results: list[dict] = []
+    ranking_scores_by_system: dict[str, dict[int, dict[int, float]]] = {}
 
     def add_result(name: str, ranking_scores: dict[int, dict[int, float]]) -> None:
+        ranking_scores_by_system[name] = ranking_scores
         metrics = evaluate_rankings(
             graph,
             ranking_scores,
@@ -106,6 +131,66 @@ def main() -> None:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         table[columns].to_csv(args.output, index=False)
         print(f"Saved metrics to {args.output}")
+
+    if args.bootstrap_samples:
+        reference_system = f"E5 base ({BASE_MODEL})"
+        confidence_rows, difference_rows = bootstrap_rankings(
+            graph,
+            ranking_scores_by_system,
+            args.k,
+            reference_system=reference_system,
+            relevance_threshold=args.relevance_threshold,
+            n_bootstrap=args.bootstrap_samples,
+            confidence_level=args.confidence_level,
+            seed=args.seed,
+        )
+        confidence_table = pd.DataFrame(confidence_rows)
+        print(
+            f"\nQuery-bootstrap percentile {args.confidence_level:.0%} CIs "
+            f"({args.bootstrap_samples} samples)"
+        )
+        print(
+            confidence_table.to_string(
+                index=False,
+                float_format=lambda value: f"{value:.4f}",
+            )
+        )
+
+        difference_table = pd.DataFrame(difference_rows)
+        if not difference_table.empty:
+            difference_table["ci_excludes_zero"] = (
+                (difference_table["ci_low"] > 0) | (difference_table["ci_high"] < 0)
+            )
+            print(f"\nPaired bootstrap differences (system - {reference_system})")
+            print(
+                difference_table.to_string(
+                    index=False,
+                    float_format=lambda value: f"{value:.4f}",
+                )
+            )
+
+        if args.bootstrap_output:
+            bootstrap_table = pd.concat(
+                [
+                    confidence_table.assign(kind="metric_ci", reference=""),
+                    difference_table.assign(kind="paired_difference"),
+                ],
+                ignore_index=True,
+                sort=False,
+            )
+            output_columns = [
+                "kind",
+                "system",
+                "reference",
+                "metric",
+                "k",
+                "estimate",
+                "ci_low",
+                "ci_high",
+            ]
+            args.bootstrap_output.parent.mkdir(parents=True, exist_ok=True)
+            bootstrap_table[output_columns].to_csv(args.bootstrap_output, index=False)
+            print(f"Saved bootstrap results to {args.bootstrap_output}")
 
 
 if __name__ == "__main__":

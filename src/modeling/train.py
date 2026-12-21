@@ -20,7 +20,7 @@ from transformers import TrainerCallback, TrainerControl, TrainerState
 
 from src.common.posts import load_raw_posts, read_pairs_df
 from src.common.text import student_text, with_prefix
-from src.config import BASE_MODEL, MAX_SEQ_LENGTH, LABELED_PATH, OUTPUT_DIR, RAW_PATH, SEED
+from src.config import BASE_MODEL, MAX_SEQ_LENGTH, OUTPUT_DIR, RAW_PATH, SEED, TEST_PAIRS_PATH, TRAIN_PAIRS_PATH
 from src.modeling.artifacts import get_next_attempt_dir, list_attempts, save_log
 
 WARMUP_RATIO = 0.1
@@ -171,7 +171,7 @@ class StepLogger(TrainerCallback):
 
 def train() -> None:
     parser = argparse.ArgumentParser(description="Train bi-encoder từ các file pairs đã chấm điểm.")
-    parser.add_argument("--data", type=Path, nargs="+", default=[LABELED_PATH])
+    parser.add_argument("--data", type=Path, nargs="+", default=[TRAIN_PAIRS_PATH])
     parser.add_argument("--eval-data", type=Path, nargs="*", default=[])
     parser.add_argument("--epochs", type=int, default=3)
     parser.add_argument("--batch-size", type=int, default=32)
@@ -191,7 +191,12 @@ def train() -> None:
         train_df = balance_by_score(train_df, seed=SEED)
         print(f"Sau --balance: {len(train_df)} cặp")
 
-    eval_paths = args.eval_data if args.eval_data else args.data
+    if args.eval_data:
+        eval_paths = args.eval_data
+    elif TEST_PAIRS_PATH.exists():
+        eval_paths = [TEST_PAIRS_PATH]
+    else:
+        eval_paths = args.data
     raw_eval_df = load_checked_pairs(eval_paths, expected_region="test", required=bool(args.eval_data))
     eval_df = dedupe_pairs(raw_eval_df) if len(raw_eval_df) else None
     if eval_df is not None:

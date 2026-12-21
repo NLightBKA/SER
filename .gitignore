@@ -1,6 +1,6 @@
 output/
 data/unlabeled/
-data/labeled.meta.json
+data/labeled/
 __pycache__/
 *.pyc
 .venv/

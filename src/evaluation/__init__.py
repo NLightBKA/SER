@@ -1,1 +1,1 @@
-"""Retrieval evaluation utilities."""
+"""Spearman and retrieval evaluation utilities."""

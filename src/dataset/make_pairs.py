@@ -3,6 +3,7 @@ import json
 import random
 from collections import Counter
 from datetime import datetime
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -25,7 +26,6 @@ from src.config import (
     BASE_MODEL,
     DENSE_MID_RANGE,
     EMBED_BATCH,
-    LABELED_PATH,
     MAKE_CHUNK_SIZE,
     MAX_SEQ_LENGTH,
     N_DENSE,
@@ -36,10 +36,13 @@ from src.config import (
     RAW_PATH,
     SEED,
     TAG_MAX_DF_FRAC,
+    TEST_PAIRS_PATH,
+    TRAIN_PAIRS_PATH,
 )
 from src.dataset.tags import build_tag_index, compute_idf, get_tag_counts, tag_candidates
 
 _SRC_ORDER = {"dense": 0, "dense_mid": 1, "tag": 2, "random": 3, "far": 4}
+_REGION_PATHS = {"train": TRAIN_PAIRS_PATH, "test": TEST_PAIRS_PATH}
 
 
 def _dense_candidates(
@@ -94,19 +97,38 @@ def _random_partners(q_id: int, pool: list[int], k: int, rng: random.Random) -> 
     return picked
 
 
-def _save_labeled(pair_map: dict[tuple[int, int], list], n_posts: int, args: argparse.Namespace) -> None:
+def _load_existing_pairs(out_path: Path, overwrite: bool) -> dict[tuple[int, int], list]:
+    pair_map: dict[tuple[int, int], list] = {}
+    if out_path.exists() and not overwrite:
+        old_df = read_pairs_df(out_path)
+        for r in old_df.itertuples(index=False):
+            a, b = int(r.id1), int(r.id2)
+            key = (min(a, b), max(a, b))
+            srcs = set(str(r.source).split("+")) if r.source else set()
+            pair_map[key] = [a, b, srcs, r.score, str(r.region)]
+        print(f"Đã tải {len(pair_map)} cặp hiện có từ {out_path} để gộp thêm.")
+    return pair_map
+
+
+def _save_region_pairs(
+    pair_map: dict[tuple[int, int], list],
+    out_path: Path,
+    region: str,
+    n_posts: int,
+    args: argparse.Namespace,
+) -> None:
     rows = [
-        (id1, id2, "+".join(sorted(srcs, key=lambda s: _SRC_ORDER.get(s, 99))), score, region)
-        for id1, id2, srcs, score, region in pair_map.values()
+        (id1, id2, "+".join(sorted(srcs, key=lambda s: _SRC_ORDER.get(s, 99))), score, reg)
+        for id1, id2, srcs, score, reg in pair_map.values()
     ]
-    random.Random(SEED).shuffle(rows)
+    random.Random(f"{SEED}-{region}").shuffle(rows)
     df = pd.DataFrame(rows, columns=["id1", "id2", "source", "score", "region"])
-    write_pairs_df(df, LABELED_PATH)
+    write_pairs_df(df, out_path)
 
     meta = {
+        "region": region,
         "n_posts": n_posts,
         "n_pairs": len(df),
-        "region_counts": dict(Counter(df["region"])),
         "source_counts": dict(Counter(df["source"])),
         "per_query": {
             "dense": args.n_dense,
@@ -120,7 +142,7 @@ def _save_labeled(pair_map: dict[tuple[int, int], list], n_posts: int, args: arg
         "teacher_model": None,
         "updated": datetime.now().isoformat(),
     }
-    with open(LABELED_PATH.with_suffix(".meta.json"), "w", encoding="utf-8") as f:
+    with open(out_path.with_suffix(".meta.json"), "w", encoding="utf-8") as f:
         json.dump(meta, f, indent=2, ensure_ascii=False)
 
 
@@ -132,14 +154,15 @@ def _build_region_pairs(
     end: int,
     args: argparse.Namespace,
     model: SentenceTransformer,
-    pair_map: dict[tuple[int, int], list],
-) -> None:
+    out_path: Path,
+) -> int:
     n = len(posts)
     q_ids = post_ids_in_range(order, start, end)
     pool = pool_ids_for_region(order, region, n)
     if len(pool) < 2:
-        return
+        return 0
 
+    pair_map = _load_existing_pairs(out_path, args.overwrite)
     t_texts = {pid: teacher_text(posts[pid]) for pid in pool}
     pool_inputs = [with_prefix(t_texts[pid]) for pid in pool]
     print(f"Encoding {len(pool)} bài vùng '{region}' cho [{start}, {end}) bằng {BASE_MODEL}...")
@@ -191,12 +214,14 @@ def _build_region_pairs(
                     else:
                         pair_map[key][2].add(src)
 
-        _save_labeled(pair_map, n, args)
-        print(f"  Checkpoint vùng '{region}' [{start + offset}, {start + offset + len(q_chunk)}): tổng {len(pair_map)} cặp")
+        _save_region_pairs(pair_map, out_path, region, n, args)
+        print(f"  Checkpoint vùng '{region}' [{start + offset}, {start + offset + len(q_chunk)}): {len(pair_map)} cặp -> {out_path}")
+
+    return len(pair_map)
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Sinh cặp câu hỏi theo lô và lưu vào labeled.parquet.")
+    parser = argparse.ArgumentParser(description="Sinh cặp câu hỏi theo lô và lưu vào data/labeled/{train,test}.parquet.")
     parser.add_argument("--start", type=int, default=None)
     parser.add_argument("--end", type=int, default=None)
     parser.add_argument("--chunk-size", type=int, default=MAKE_CHUNK_SIZE)
@@ -225,24 +250,15 @@ def main() -> None:
         train_r, test_r = get_regions(n)
         jobs = [("train", train_r.start, train_r.stop), ("test", test_r.start, test_r.stop)]
 
-    pair_map: dict[tuple[int, int], list] = {}
-    if LABELED_PATH.exists() and not args.overwrite:
-        old_df = read_pairs_df(LABELED_PATH)
-        for r in old_df.itertuples(index=False):
-            a, b = int(r.id1), int(r.id2)
-            key = (min(a, b), max(a, b))
-            srcs = set(str(r.source).split("+")) if r.source else set()
-            pair_map[key] = [a, b, srcs, r.score, str(r.region)]
-        print(f"Đã tải {len(pair_map)} cặp hiện có từ {LABELED_PATH} để gộp thêm.")
-
     model = SentenceTransformer(BASE_MODEL)
     model.max_seq_length = MAX_SEQ_LENGTH
     if torch.cuda.is_available():
         model.half()
-    for region, s, e in jobs:
-        _build_region_pairs(posts, order, region, s, e, args, model, pair_map)
 
-    print(f"Hoàn tất: {len(pair_map)} cặp lưu tại {LABELED_PATH}")
+    for region, s, e in jobs:
+        out_path = _REGION_PATHS[region]
+        count = _build_region_pairs(posts, order, region, s, e, args, model, out_path)
+        print(f"Hoàn tất vùng '{region}': {count} cặp lưu tại {out_path}")
 
 
 if __name__ == "__main__":

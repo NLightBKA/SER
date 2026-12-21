@@ -10,7 +10,7 @@ from sentence_transformers import SentenceTransformer
 
 from src.common.posts import load_raw_posts, read_pairs_df
 from src.common.text import student_text, with_prefix
-from src.config import BASE_MODEL, EMBED_BATCH, LABELED_PATH, MAX_SEQ_LENGTH, OUTPUT_DIR, RAW_PATH
+from src.config import BASE_MODEL, EMBED_BATCH, MAX_SEQ_LENGTH, OUTPUT_DIR, RAW_PATH, TEST_PAIRS_PATH
 
 
 def eval_model(
@@ -47,7 +47,7 @@ def eval_model(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Evaluate Spearman correlation on the selected pair region.")
-    parser.add_argument("--eval-data", type=Path, default=LABELED_PATH)
+    parser.add_argument("--eval-data", type=Path, default=TEST_PAIRS_PATH)
     parser.add_argument("--region", choices=["test", "train", "all"], default="test")
     parser.add_argument("--attempts", nargs="*", default=[])
     args = parser.parse_args()

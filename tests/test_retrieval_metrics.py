@@ -2,7 +2,7 @@ import unittest
 
 import pandas as pd
 
-from src.evaluation.metrics import evaluate_rankings
+from src.evaluation.metrics import bootstrap_rankings, evaluate_rankings
 from src.evaluation.retrieval import (
     bm25_candidate_scores,
     build_candidate_graph,
@@ -48,6 +48,39 @@ class RetrievalMetricsTests(unittest.TestCase):
         self.assertEqual(result[1]["n_queries"], 2)
         self.assertEqual(result[1]["n_recall_queries"], 1)
         self.assertEqual(result[1]["recall"], 1.0)
+
+    def test_paired_bootstrap_reports_confidence_intervals_and_deltas(self):
+        labels = {10: {20: 0.9, 30: 0.1}}
+        systems = {
+            "E5": {10: {20: 0.0, 30: 1.0}},
+            "attempt": {10: {20: 1.0, 30: 0.0}},
+        }
+
+        confidence_rows, difference_rows = bootstrap_rankings(
+            labels,
+            systems,
+            [1],
+            reference_system="E5",
+            n_bootstrap=25,
+            seed=7,
+        )
+
+        precision_ci = next(
+            row
+            for row in confidence_rows
+            if row["system"] == "attempt" and row["metric"] == "precision"
+        )
+        precision_delta = next(
+            row
+            for row in difference_rows
+            if row["system"] == "attempt" and row["metric"] == "precision"
+        )
+        self.assertEqual(precision_ci["estimate"], 1.0)
+        self.assertEqual(precision_ci["ci_low"], 1.0)
+        self.assertEqual(precision_ci["ci_high"], 1.0)
+        self.assertEqual(precision_delta["estimate"], 1.0)
+        self.assertEqual(precision_delta["ci_low"], 1.0)
+        self.assertEqual(precision_delta["ci_high"], 1.0)
 
     def test_candidate_graph_is_symmetric_and_region_filtered(self):
         pairs = pd.DataFrame(
