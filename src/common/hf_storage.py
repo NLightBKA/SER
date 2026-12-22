@@ -58,7 +58,19 @@ def resolve_hf_repo_id(repo_id: str | None = None, env_path: Path = ROOT / ".env
 
 
 def repo_path_for(local_path: Path | str, root: Path = ROOT) -> str:
-    """Map a local project path to its equivalent POSIX path inside the HF repo."""
+    """Map a local project path to its equivalent POSIX path inside the HF repo.
+
+    Uses lexical normalization (`os.path.abspath`) first so symlinks inside the
+    project (e.g. Colab Drive symlinks for `data/unlabeled`, `data/labeled`,
+    `output`) preserve their logical path inside the repo.
+    """
+    raw_p = Path(os.path.abspath(os.fspath(local_path)))
+    raw_r = Path(os.path.abspath(os.fspath(root)))
+    try:
+        return raw_p.relative_to(raw_r).as_posix()
+    except ValueError:
+        pass
+
     p = Path(local_path).resolve()
     r = Path(root).resolve()
     try:

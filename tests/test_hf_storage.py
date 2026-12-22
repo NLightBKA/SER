@@ -24,6 +24,26 @@ class HfStorageTests(unittest.TestCase):
             target.touch()
             self.assertEqual(repo_path_for(target, root=root), "data/labeled/train.parquet")
 
+    def test_repo_path_for_preserves_symlink_path_inside_root(self):
+        with tempfile.TemporaryDirectory() as root_tmp, tempfile.TemporaryDirectory() as drive_tmp:
+            root = Path(root_tmp)
+            drive_target = Path(drive_tmp) / "unlabeled"
+            drive_target.mkdir(parents=True)
+            data_dir = root / "data"
+            data_dir.mkdir()
+            link = data_dir / "unlabeled"
+            try:
+                link.symlink_to(drive_target, target_is_directory=True)
+            except OSError:
+                self.skipTest("Symlinks not permitted in this environment")
+            target = link / "dataset_01" / "train.parquet"
+            target.parent.mkdir(parents=True)
+            target.write_bytes(b"ok")
+            self.assertEqual(
+                repo_path_for(target, root=root),
+                "data/unlabeled/dataset_01/train.parquet",
+            )
+
     def test_repo_path_for_rejects_path_outside_root(self):
         with tempfile.TemporaryDirectory() as tmp1, tempfile.TemporaryDirectory() as tmp2:
             outside = Path(tmp2) / "file.parquet"
