@@ -9,9 +9,16 @@ from sentence_transformers import SentenceTransformer
 from tqdm import tqdm
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
+from src.common.datasets import (
+    dataset_region_path,
+    normalize_dataset_id,
+    resolve_latest_dataset_id,
+)
+from src.common.hf_storage import add_hf_args, sync_paths_to_hf
 from src.common.posts import load_raw_posts, read_pairs_df, write_pairs_df
 from src.common.text import post_prompt_text, teacher_text
 from src.config import (
+    LABELED_DIR,
     QWEN_CHUNK_SIZE,
     QWEN_MAX_SEQ_LENGTH,
     QWEN_TEACHER_BATCH,
@@ -20,8 +27,7 @@ from src.config import (
     SCORE_CHUNK_SIZE,
     TEACHER_BATCH,
     TEACHER_MODEL,
-    TEST_PAIRS_PATH,
-    TRAIN_PAIRS_PATH,
+    UNLABELED_DIR,
 )
 
 _TEACHER_PRESETS = {
@@ -79,6 +85,7 @@ def _update_meta(
     labeled_path: Path,
     model_name: str,
     include_comments: bool,
+    source_meta_path: Path | None = None,
 ) -> dict:
     all_scores = df["score"].dropna().to_numpy(dtype=float)
     meta_path = labeled_path.with_suffix(".meta.json")
@@ -86,15 +93,18 @@ def _update_meta(
     if meta_path.exists():
         with open(meta_path, encoding="utf-8") as f:
             meta = json.load(f)
+    elif source_meta_path is not None and source_meta_path.exists():
+        with open(source_meta_path, encoding="utf-8") as f:
+            meta = json.load(f)
     meta.pop("ce_model", None)
     meta.update({
         "scored": bool(df["score"].notna().all()),
         "n_scored": int(df["score"].notna().sum()),
         "teacher_model": model_name,
         "teacher_include_comments": include_comments,
-        "score_min": float(np.min(all_scores)),
-        "score_max": float(np.max(all_scores)),
-        "score_mean": float(np.mean(all_scores)),
+        "score_min": float(np.min(all_scores)) if len(all_scores) else None,
+        "score_max": float(np.max(all_scores)) if len(all_scores) else None,
+        "score_mean": float(np.mean(all_scores)) if len(all_scores) else None,
     })
     with open(meta_path, "w", encoding="utf-8") as f:
         json.dump(meta, f, indent=2, ensure_ascii=False)
@@ -166,6 +176,10 @@ def _format_qwen_prompt(tokenizer: AutoTokenizer, text_a: str, text_b: str) -> s
     return content + " "
 
 
+def _prompt_token_len(tokenizer: AutoTokenizer, prompt: str) -> int:
+    return len(tokenizer(prompt, add_special_tokens=True, truncation=False)["input_ids"])
+
+
 def _score_chunk_qwen(
     model: AutoModelForCausalLM,
     tokenizer: AutoTokenizer,
@@ -175,16 +189,34 @@ def _score_chunk_qwen(
     include_comments: bool,
     batch_size: int,
     max_seq_length: int,
-) -> np.ndarray:
+) -> tuple[np.ndarray, int]:
     t_texts: dict[int, str] = {}
+    body_texts: dict[int, str] = {}
+    valid_indices: list[int] = []
     prompts: list[str] = []
-    for a, b in zip(sub["id1"].astype(int), sub["id2"].astype(int)):
+    skipped = 0
+
+    for row_pos, (a, b) in enumerate(zip(sub["id1"].astype(int), sub["id2"].astype(int))):
         for pid in (a, b):
             if pid not in t_texts:
                 t_texts[pid] = post_prompt_text(posts[pid], include_comments=include_comments)
-        prompts.append(_format_qwen_prompt(tokenizer, t_texts[a], t_texts[b]))
+        prompt = _format_qwen_prompt(tokenizer, t_texts[a], t_texts[b])
+        if _prompt_token_len(tokenizer, prompt) > max_seq_length:
+            if include_comments:
+                for pid in (a, b):
+                    if pid not in body_texts:
+                        body_texts[pid] = post_prompt_text(posts[pid], include_comments=False)
+                prompt = _format_qwen_prompt(tokenizer, body_texts[a], body_texts[b])
+            if _prompt_token_len(tokenizer, prompt) > max_seq_length:
+                skipped += 1
+                continue
+        valid_indices.append(row_pos)
+        prompts.append(prompt)
 
-    scores = np.empty(len(prompts), dtype=float)
+    scores = np.full(len(sub), np.nan, dtype=float)
+    if not prompts:
+        return scores, skipped
+
     weights = torch.tensor([0.0, 1.0, 2.0, 3.0, 4.0, 5.0], device=model.device)
     with torch.inference_mode():
         for i in tqdm(range(0, len(prompts), batch_size), desc="Qwen scoring"):
@@ -193,13 +225,14 @@ def _score_chunk_qwen(
                 batch_prompts,
                 return_tensors="pt",
                 padding=True,
-                truncation=True,
-                max_length=max_seq_length,
+                truncation=False,
             ).to(model.device)
             logits = model(**inputs).logits[:, -1, digit_ids].float()
             probs = torch.softmax(logits, dim=-1)
-            scores[i : i + len(batch_prompts)] = ((probs * weights).sum(dim=-1) / 5.0).cpu().numpy()
-    return scores
+            batch_scores = ((probs * weights).sum(dim=-1) / 5.0).cpu().numpy()
+            for j, val in enumerate(batch_scores):
+                scores[valid_indices[i + j]] = float(val)
+    return scores, skipped
 
 
 def main() -> None:
@@ -208,7 +241,13 @@ def main() -> None:
         "labeled_paths",
         type=Path,
         nargs="*",
-        help="File .parquet cần chấm (mặc định: data/labeled/train.parquet và data/labeled/test.parquet).",
+        help="File .parquet cần chấm trực tiếp (ghi tại chỗ). Nếu bỏ trống, đọc từ data/unlabeled/dataset_<id>/ và lưu vào data/labeled/dataset_<id>/.",
+    )
+    parser.add_argument(
+        "--dataset",
+        type=str,
+        default=None,
+        help="ID dataset cần chấm (vd: dataset_01 hoặc 01). Mặc định chọn dataset mới nhất trong data/unlabeled/.",
     )
     parser.add_argument(
         "--teacher",
@@ -221,29 +260,45 @@ def main() -> None:
     parser.add_argument("--max-seq-length", type=int, default=None)
     parser.add_argument("--chunk-size", type=int, default=None, help="Số cặp mỗi lô lưu checkpoint.")
     parser.add_argument("--force", action="store_true", help="Chấm lại toàn bộ dù đã có cột score.")
+    add_hf_args(parser)
     args = parser.parse_args()
 
-    paths = args.labeled_paths or [p for p in (TRAIN_PAIRS_PATH, TEST_PAIRS_PATH) if p.exists()]
-    if not paths:
-        raise FileNotFoundError(
-            f"Không tìm thấy file nào để chấm ở {TRAIN_PAIRS_PATH} hoặc {TEST_PAIRS_PATH}. "
-            "Hãy chạy `python -m src.dataset.make_pairs` trước."
+    job_specs: list[tuple[Path, Path]] = []  # (src_path, dst_path)
+    if args.labeled_paths:
+        job_specs = [(p, p) for p in args.labeled_paths]
+    else:
+        dataset_id = (
+            normalize_dataset_id(args.dataset)
+            if args.dataset
+            else resolve_latest_dataset_id(UNLABELED_DIR)
         )
+        for region in ("train", "test"):
+            src_path = dataset_region_path(UNLABELED_DIR, dataset_id, region)
+            dst_path = dataset_region_path(LABELED_DIR, dataset_id, region)
+            if src_path.exists():
+                job_specs.append((src_path, dst_path))
+        if not job_specs:
+            raise FileNotFoundError(
+                f"Không tìm thấy train.parquet hoặc test.parquet trong {UNLABELED_DIR / dataset_id}. "
+                "Hãy chạy `python -m src.dataset.make_pairs` trước."
+            )
+        print(f"Dataset: {dataset_id} ({UNLABELED_DIR / dataset_id} -> {LABELED_DIR / dataset_id})")
 
     model_name, is_llm, include_comments, batch_size, seq_len, chunk_size = _resolve_teacher(
         args.teacher, args.comments, args.batch_size, args.max_seq_length, args.chunk_size
     )
 
-    pending: list[tuple[Path, pd.DataFrame, np.ndarray]] = []
-    for p in paths:
-        df = read_pairs_df(p)
+    pending: list[tuple[Path, Path, pd.DataFrame, np.ndarray]] = []
+    for src_path, dst_path in job_specs:
+        load_path = dst_path if (dst_path != src_path and dst_path.exists() and not args.force) else src_path
+        df = read_pairs_df(load_path)
         todo_idx = np.arange(len(df)) if args.force else np.flatnonzero(df["score"].isna().to_numpy())
         if len(todo_idx) == 0:
-            print(f"Tất cả {len(df)} cặp trong {p} đã có điểm score. Dùng --force nếu muốn chấm lại.")
+            print(f"Tất cả {len(df)} cặp trong {load_path} đã có điểm score. Dùng --force nếu muốn chấm lại.")
             continue
         if not is_llm:
             todo_idx = todo_idx[np.lexsort((df["id2"].to_numpy()[todo_idx], df["id1"].to_numpy()[todo_idx]))]
-        pending.append((p, df, todo_idx))
+        pending.append((src_path, dst_path, df, todo_idx))
 
     if not pending:
         return
@@ -260,25 +315,30 @@ def main() -> None:
         bge_model = _load_bge_encoder(model_name, seq_len)
         emb_cache: dict[int, np.ndarray] = {}
 
-    for labeled_path, df, todo_idx in pending:
-        print(f"\nScoring {labeled_path} ({len(todo_idx)}/{len(df)} cặp cần chấm)...")
+    for src_path, labeled_path, df, todo_idx in pending:
+        print(f"\nScoring {src_path} -> {labeled_path} ({len(todo_idx)}/{len(df)} cặp cần chấm)...")
         score_col = df.columns.get_loc("score")
+        source_meta = src_path.with_suffix(".meta.json") if src_path != labeled_path else None
 
         for i in range(0, len(todo_idx), chunk_size):
             chunk_rows = todo_idx[i : i + chunk_size]
             sub = df.iloc[chunk_rows]
             if is_llm:
-                df.iloc[chunk_rows, score_col] = _score_chunk_qwen(
+                chunk_scores, chunk_skipped = _score_chunk_qwen(
                     qwen_model, qwen_tok, digit_ids, sub, posts, include_comments, batch_size, seq_len
                 )
+                df.iloc[chunk_rows, score_col] = chunk_scores
+                skip_note = f" (bỏ qua {chunk_skipped} cặp vượt trần {seq_len} token)" if chunk_skipped else ""
             else:
                 df.iloc[chunk_rows, score_col] = _score_chunk_bge(
                     bge_model, sub, posts, include_comments, batch_size, emb_cache
                 )
+                skip_note = ""
 
             write_pairs_df(df, labeled_path)
-            meta = _update_meta(df, labeled_path, model_name, include_comments)
-            print(f"  Checkpoint lô {i // chunk_size + 1}: {meta['n_scored']}/{len(df)} cặp đã chấm")
+            meta = _update_meta(df, labeled_path, model_name, include_comments, source_meta_path=source_meta)
+            sync_paths_to_hf([labeled_path, labeled_path.with_suffix(".meta.json")], args)
+            print(f"  Checkpoint lô {i // chunk_size + 1}: {meta['n_scored']}/{len(df)} cặp đã chấm{skip_note}")
 
         print(f"Đã cập nhật điểm vào {labeled_path}")
         _print_histogram(df["score"].dropna().to_numpy(dtype=float))

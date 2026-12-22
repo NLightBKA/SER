@@ -18,9 +18,15 @@ from sentence_transformers.sentence_transformer.trainer import SentenceTransform
 from sentence_transformers.training_args import SentenceTransformerTrainingArguments
 from transformers import TrainerCallback, TrainerControl, TrainerState
 
+from src.common.datasets import (
+    dataset_region_path,
+    normalize_dataset_id,
+    resolve_latest_dataset_id,
+)
+from src.common.hf_storage import add_hf_args, sync_paths_to_hf
 from src.common.posts import load_raw_posts, read_pairs_df
 from src.common.text import student_text, with_prefix
-from src.config import BASE_MODEL, MAX_SEQ_LENGTH, OUTPUT_DIR, RAW_PATH, SEED, TEST_PAIRS_PATH, TRAIN_PAIRS_PATH
+from src.config import BASE_MODEL, LABELED_DIR, MAX_SEQ_LENGTH, OUTPUT_DIR, RAW_PATH, SEED
 from src.modeling.artifacts import get_next_attempt_dir, list_attempts, save_log
 
 WARMUP_RATIO = 0.1
@@ -171,7 +177,8 @@ class StepLogger(TrainerCallback):
 
 def train() -> None:
     parser = argparse.ArgumentParser(description="Train bi-encoder từ các file pairs đã chấm điểm.")
-    parser.add_argument("--data", type=Path, nargs="+", default=[TRAIN_PAIRS_PATH])
+    parser.add_argument("--dataset", type=str, default=None, help="ID dataset trong data/labeled/ (mặc định: mới nhất).")
+    parser.add_argument("--data", type=Path, nargs="*", default=[])
     parser.add_argument("--eval-data", type=Path, nargs="*", default=[])
     parser.add_argument("--epochs", type=int, default=3)
     parser.add_argument("--batch-size", type=int, default=32)
@@ -182,9 +189,21 @@ def train() -> None:
     parser.add_argument("--balance", action="store_true", help="Cân bằng tập train theo 5 bin điểm (undersample bin vượt median).")
     parser.add_argument("--save-steps", type=int, default=1000, help="Lưu checkpoint định kỳ mỗi N step (0 = theo epoch).")
     parser.add_argument("--resume", type=str, default=None, help="Tên attempt (vd attempt_01) hoặc đường dẫn checkpoint để train tiếp.")
+    add_hf_args(parser)
     args = parser.parse_args()
 
-    raw_train_df = load_checked_pairs(args.data, expected_region="train")
+    if args.data:
+        train_paths = args.data
+        dataset_id = normalize_dataset_id(args.dataset) if args.dataset else None
+    else:
+        dataset_id = (
+            normalize_dataset_id(args.dataset)
+            if args.dataset
+            else resolve_latest_dataset_id(LABELED_DIR)
+        )
+        train_paths = [dataset_region_path(LABELED_DIR, dataset_id, "train")]
+
+    raw_train_df = load_checked_pairs(train_paths, expected_region="train")
     train_df = dedupe_pairs(raw_train_df)
     print(f"Train pairs: {len(raw_train_df)} -> sau dedupe: {len(train_df)}")
     if args.balance:
@@ -193,10 +212,10 @@ def train() -> None:
 
     if args.eval_data:
         eval_paths = args.eval_data
-    elif TEST_PAIRS_PATH.exists():
-        eval_paths = [TEST_PAIRS_PATH]
+    elif dataset_id and dataset_region_path(LABELED_DIR, dataset_id, "test").exists():
+        eval_paths = [dataset_region_path(LABELED_DIR, dataset_id, "test")]
     else:
-        eval_paths = args.data
+        eval_paths = train_paths
     raw_eval_df = load_checked_pairs(eval_paths, expected_region="test", required=bool(args.eval_data))
     eval_df = dedupe_pairs(raw_eval_df) if len(raw_eval_df) else None
     if eval_df is not None:
@@ -256,7 +275,7 @@ def train() -> None:
         "attempt": attempt_dir.name, "timestamp": datetime.now().isoformat(),
         "base_model": BASE_MODEL, "epochs": args.epochs, "batch_size": args.batch_size,
         "learning_rate": args.lr, "warmup_ratio": WARMUP_RATIO, "n_posts": len(posts),
-        "data_files": [str(p) for p in args.data], "eval_files": [str(p) for p in args.eval_data],
+        "data_files": [str(p) for p in train_paths], "eval_files": [str(p) for p in eval_paths],
         "n_pairs_raw": len(raw_train_df), "n_pairs": len(train_df), "balanced": args.balance,
         "label_mode": args.label_mode, "include_comments": include_comments,
         "max_seq_length": MAX_SEQ_LENGTH, "seed": SEED,
@@ -276,6 +295,11 @@ def train() -> None:
         model.save(str(model_dir))
         logger.flush()
         print(f"\nModel saved: {model_dir}\nLog saved  : {attempt_dir / 'log.json'}\n")
+        sync_paths_to_hf(
+            [model_dir, attempt_dir / "log.json"],
+            args,
+            commit_message=f"Upload {attempt_dir.name} model and log",
+        )
 
 
 if __name__ == "__main__":

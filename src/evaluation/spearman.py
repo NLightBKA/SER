@@ -8,9 +8,14 @@ import torch
 from scipy.stats import spearmanr
 from sentence_transformers import SentenceTransformer
 
+from src.common.datasets import (
+    dataset_region_path,
+    normalize_dataset_id,
+    resolve_latest_dataset_id,
+)
 from src.common.posts import load_raw_posts, read_pairs_df
 from src.common.text import student_text, with_prefix
-from src.config import BASE_MODEL, EMBED_BATCH, MAX_SEQ_LENGTH, OUTPUT_DIR, RAW_PATH, TEST_PAIRS_PATH
+from src.config import BASE_MODEL, EMBED_BATCH, LABELED_DIR, MAX_SEQ_LENGTH, OUTPUT_DIR, RAW_PATH
 
 
 def eval_model(
@@ -47,18 +52,28 @@ def eval_model(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Evaluate Spearman correlation on the selected pair region.")
-    parser.add_argument("--eval-data", type=Path, default=TEST_PAIRS_PATH)
+    parser.add_argument("--dataset", type=str, default=None, help="ID dataset trong data/labeled/ (mặc định: mới nhất).")
+    parser.add_argument("--eval-data", type=Path, default=None)
     parser.add_argument("--region", choices=["test", "train", "all"], default="test")
     parser.add_argument("--attempts", nargs="*", default=[])
     args = parser.parse_args()
 
-    df = read_pairs_df(args.eval_data)
+    eval_data = args.eval_data
+    if eval_data is None:
+        dataset_id = (
+            normalize_dataset_id(args.dataset)
+            if args.dataset
+            else resolve_latest_dataset_id(LABELED_DIR)
+        )
+        eval_data = dataset_region_path(LABELED_DIR, dataset_id, "test")
+
+    df = read_pairs_df(eval_data)
     if "region" in df.columns and args.region != "all":
         df = df[df["region"] == args.region]
     if len(df) == 0:
-        raise ValueError(f"Không có cặp nào để đánh giá (region={args.region}) trong {args.eval_data}.")
+        raise ValueError(f"Không có cặp nào để đánh giá (region={args.region}) trong {eval_data}.")
     if df["score"].isna().any():
-        raise ValueError(f"{args.eval_data} có giá trị NaN trong cột score.")
+        raise ValueError(f"{eval_data} có giá trị NaN trong cột score.")
 
     posts = load_raw_posts(RAW_PATH)
     systems: list[tuple[str, str, bool]] = [(f"baseline ({BASE_MODEL})", BASE_MODEL, True)]
@@ -73,7 +88,7 @@ def main() -> None:
         systems.append((att, str(att_dir / "model"), inc_comments))
 
     n_pairs = len(df)
-    print(f"\nEval file: {args.eval_data} (region={args.region}, n_pairs={n_pairs})")
+    print(f"\nEval file: {eval_data} (region={args.region}, n_pairs={n_pairs})")
     print(f"{'System':<42} | {'Spearman':>8} | {'n_pairs':>7}")
     print("-" * 64)
     for name, model_ref, inc_comments in systems:

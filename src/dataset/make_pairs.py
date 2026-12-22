@@ -10,6 +10,12 @@ import pandas as pd
 import torch
 from sentence_transformers import SentenceTransformer
 
+from src.common.datasets import (
+    create_next_unlabeled_dataset_dir,
+    dataset_region_path,
+    normalize_dataset_id,
+)
+from src.common.hf_storage import add_hf_args, sync_paths_to_hf
 from src.common.posts import (
     check_order_matches,
     get_regions,
@@ -36,13 +42,11 @@ from src.config import (
     RAW_PATH,
     SEED,
     TAG_MAX_DF_FRAC,
-    TEST_PAIRS_PATH,
-    TRAIN_PAIRS_PATH,
+    UNLABELED_DIR,
 )
 from src.dataset.tags import build_tag_index, compute_idf, get_tag_counts, tag_candidates
 
 _SRC_ORDER = {"dense": 0, "dense_mid": 1, "tag": 2, "random": 3, "far": 4}
-_REGION_PATHS = {"train": TRAIN_PAIRS_PATH, "test": TEST_PAIRS_PATH}
 
 
 def _dense_candidates(
@@ -114,6 +118,7 @@ def _save_region_pairs(
     pair_map: dict[tuple[int, int], list],
     out_path: Path,
     region: str,
+    dataset_id: str,
     n_posts: int,
     args: argparse.Namespace,
 ) -> None:
@@ -126,6 +131,7 @@ def _save_region_pairs(
     write_pairs_df(df, out_path)
 
     meta = {
+        "dataset_id": dataset_id,
         "region": region,
         "n_posts": n_posts,
         "n_pairs": len(df),
@@ -144,12 +150,14 @@ def _save_region_pairs(
     }
     with open(out_path.with_suffix(".meta.json"), "w", encoding="utf-8") as f:
         json.dump(meta, f, indent=2, ensure_ascii=False)
+    sync_paths_to_hf([out_path, out_path.with_suffix(".meta.json")], args)
 
 
 def _build_region_pairs(
     posts: list[dict],
     order: list[int],
     region: str,
+    dataset_id: str,
     start: int,
     end: int,
     args: argparse.Namespace,
@@ -214,14 +222,22 @@ def _build_region_pairs(
                     else:
                         pair_map[key][2].add(src)
 
-        _save_region_pairs(pair_map, out_path, region, n, args)
+        _save_region_pairs(pair_map, out_path, region, dataset_id, n, args)
         print(f"  Checkpoint vùng '{region}' [{start + offset}, {start + offset + len(q_chunk)}): {len(pair_map)} cặp -> {out_path}")
 
     return len(pair_map)
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Sinh cặp câu hỏi theo lô và lưu vào data/labeled/{train,test}.parquet.")
+    parser = argparse.ArgumentParser(
+        description="Sinh cặp câu hỏi theo lô và lưu vào data/unlabeled/dataset_<id>/{train,test}.parquet."
+    )
+    parser.add_argument(
+        "--dataset",
+        type=str,
+        default=None,
+        help="ID dataset để ghi tiếp/gộp thêm (vd: dataset_01 hoặc 01). Mặc định tạo dataset_<id> mới.",
+    )
     parser.add_argument("--start", type=int, default=None)
     parser.add_argument("--end", type=int, default=None)
     parser.add_argument("--chunk-size", type=int, default=MAKE_CHUNK_SIZE)
@@ -231,6 +247,7 @@ def main() -> None:
     parser.add_argument("--n-tag", type=int, default=N_TAG)
     parser.add_argument("--n-random", type=int, default=N_RANDOM)
     parser.add_argument("--n-far", type=int, default=N_FAR, help="Số ứng viên xa nhất theo cosine E5 mỗi query (0 = tắt).")
+    add_hf_args(parser)
     args = parser.parse_args()
 
     if (args.start is None) != (args.end is None):
@@ -250,15 +267,24 @@ def main() -> None:
         train_r, test_r = get_regions(n)
         jobs = [("train", train_r.start, train_r.stop), ("test", test_r.start, test_r.stop)]
 
+    if args.dataset:
+        dataset_id = normalize_dataset_id(args.dataset)
+        dataset_dir = UNLABELED_DIR / dataset_id
+        dataset_dir.mkdir(parents=True, exist_ok=True)
+        print(f"Dùng thư mục dataset hiện có: {dataset_dir}")
+    else:
+        dataset_id, dataset_dir = create_next_unlabeled_dataset_dir()
+        print(f"Tạo dataset mới: {dataset_dir}")
+
     model = SentenceTransformer(BASE_MODEL)
     model.max_seq_length = MAX_SEQ_LENGTH
     if torch.cuda.is_available():
         model.half()
 
     for region, s, e in jobs:
-        out_path = _REGION_PATHS[region]
-        count = _build_region_pairs(posts, order, region, s, e, args, model, out_path)
-        print(f"Hoàn tất vùng '{region}': {count} cặp lưu tại {out_path}")
+        out_path = dataset_region_path(UNLABELED_DIR, dataset_id, region)
+        count = _build_region_pairs(posts, order, region, dataset_id, s, e, args, model, out_path)
+        print(f"Hoàn tất {dataset_id} vùng '{region}': {count} cặp lưu tại {out_path}")
 
 
 if __name__ == "__main__":

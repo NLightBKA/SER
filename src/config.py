@@ -1,13 +1,17 @@
 from pathlib import Path
 
 ROOT             = Path(__file__).resolve().parent.parent       # Thư mục gốc dự án (SER/)
-DATA_DIR         = ROOT / "data"                                # Thư mục chứa dữ liệu
-RAW_PATH         = DATA_DIR / "unlabeled" / "documents.parquet" # File dữ liệu gốc (310K bài thật)
-ORDER_PATH       = DATA_DIR / "shuffle_order.json"              # Thứ tự shuffle cố định (commit lên git)
-LABELED_DIR      = DATA_DIR / "labeled"                         # Thư mục chứa dữ liệu cặp đã tách train/test
-TRAIN_PAIRS_PATH = LABELED_DIR / "train.parquet"                # Tập cặp train
-TEST_PAIRS_PATH  = LABELED_DIR / "test.parquet"                 # Tập cặp test
-OUTPUT_DIR       = ROOT / "output"                              # Thư mục lưu các attempt_NN
+DATA_DIR          = ROOT / "data"                                 # Thư mục chứa dữ liệu
+CLEANED_POSTS_DIR = DATA_DIR / "cleaned_posts"                    # Thư mục dữ liệu bài viết đã làm sạch
+RAW_PATH          = CLEANED_POSTS_DIR / "documents.parquet"       # File dữ liệu gốc (310K bài thật)
+ORDER_PATH        = DATA_DIR / "shuffle_order.json"               # Thứ tự shuffle cố định (commit lên git)
+UNLABELED_DIR     = DATA_DIR / "unlabeled"                        # Chứa dataset_<id>/{train,test}.parquet chưa chấm
+LABELED_DIR       = DATA_DIR / "labeled"                          # Chứa dataset_<id>/{train,test}.parquet đã chấm
+OUTPUT_DIR        = ROOT / "output"                               # Thư mục lưu các attempt_NN
+
+HF_TOKEN_ENV = "hugging_face_hf_token"                          # Biến token HF trong .env / environment
+HF_REPO_ID   = "NLightVN/SER"                                   # Repo mặc định (https://huggingface.co/NLightVN/SER)
+HF_REPO_TYPE = "model"                                          # Loại repo mặc định trên Hugging Face Hub
 
 SEED         = 42                                    # Seed cố định để tái lập kết quả
 HOLDOUT_FRAC = 0.1                                   # Tỷ lệ vùng TEST ở cuối thứ tự đã shuffle

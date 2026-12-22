@@ -1,7 +1,9 @@
 output/
+data/cleaned_posts/
 data/unlabeled/
 data/labeled/
 __pycache__/
 *.pyc
 .venv/
 data/*.parquet
+.env

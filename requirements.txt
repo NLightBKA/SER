@@ -8,3 +8,5 @@ pandas
 scipy
 pyarrow
 tqdm
+huggingface_hub
+python-dotenv

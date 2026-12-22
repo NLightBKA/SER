@@ -13,11 +13,11 @@ src/
 ├── dataset/                   # Xây dựng và chấm điểm bộ dữ liệu cặp
 │   ├── prepare.py             # Tạo data/shuffle_order.json cố định
 │   ├── tags.py                # Đếm tag, IDF và tìm ứng viên theo tag hiếm
-│   ├── make_pairs.py          # Sinh cặp dense/mid/tag/random/far vào data/labeled/{train,test}.parquet
-│   └── score_pairs.py         # Chấm điểm cosine bằng teacher model (bge hoặc qwen có comment)
+│   ├── make_pairs.py          # Sinh cặp dense/mid/tag/random/far vào data/unlabeled/dataset_<id>/{train,test}.parquet
+│   └── score_pairs.py         # Chấm điểm bằng teacher (bge hoặc qwen có comment), lưu sang data/labeled/dataset_<id>/
 ├── modeling/                  # Huấn luyện mô hình
 │   ├── artifacts.py           # Quản lý thư mục output/attempt_NN và log.json
-│   └── train.py               # Fine-tune bi-encoder từ data/labeled/train.parquet
+│   └── train.py               # Fine-tune bi-encoder từ data/labeled/dataset_<id>/train.parquet
 └── evaluation/                # Đánh giá Spearman và retrieval
     ├── evaluate.py            # Precision@K, Recall@K, NDCG@K
     ├── metrics.py             # Các hàm metric
@@ -43,25 +43,25 @@ Chạy từ thư mục gốc dự án bằng `python -m ...`:
    ```bash
    python -m src.dataset.prepare
    ```
-2. **Sinh cặp ứng viên** tách riêng ngay vào `data/labeled/train.parquet` và `data/labeled/test.parquet` (mặc định thêm 5 ứng viên xa nhất theo cosine E5/query; đổi bằng `--n-far N`, dùng `--n-far 0` để tắt; tự chia lô `--chunk-size 50000` lưu checkpoint sau mỗi lô; có thể truyền `--start S --end E` để chạy từng phần rồi tự gộp vào file vùng tương ứng):
+2. **Sinh cặp ứng viên** — mỗi lần chạy sẽ tự tạo thư mục mới `data/unlabeled/dataset_<id>/` gồm `train.parquet` và `test.parquet` (mặc định thêm 5 ứng viên xa nhất theo cosine E5/query; đổi bằng `--n-far N`, dùng `--n-far 0` để tắt; tự chia lô `--chunk-size 50000` lưu checkpoint sau mỗi lô; truyền `--dataset dataset_01` nếu muốn ghi tiếp/gộp thêm vào dataset có sẵn):
    ```bash
    python -m src.dataset.make_pairs
    ```
-3. **Chấm điểm bằng teacher** (`bge` mặc định không comment, hoặc `--teacher qwen` dùng `Qwen/Qwen3-4B-Instruct-2507` chấm cặp **có comment**; chỉ chấm những dòng chưa có `score`, lưu checkpoint vào `data/labeled/{train,test}.parquet`):
+3. **Chấm điểm bằng teacher** (`bge` mặc định không comment, hoặc `--teacher qwen` dùng `Qwen/Qwen3-4B-Instruct-2507` chấm cặp **có comment**; đọc từ `data/unlabeled/dataset_<id>/` và lưu kết quả vào thư mục tương ứng `data/labeled/dataset_<id>/`; mặc định chọn dataset mới nhất, có thể truyền `--dataset dataset_01`):
    ```bash
    python -m src.dataset.score_pairs --teacher qwen
    ```
-4. **Huấn luyện bi-encoder** từ `data/labeled/train.parquet` (tự dùng `data/labeled/test.parquet` làm eval nếu tồn tại; thêm `--balance` nếu muốn cân bằng theo bin điểm, `--fp16` khi chạy GPU, mặc định lưu checkpoint mỗi `1000` step và có thể nối tiếp bằng `--resume attempt_01`):
+4. **Huấn luyện bi-encoder** từ `data/labeled/dataset_<id>/train.parquet` (mặc định chọn dataset mới nhất, hoặc truyền `--dataset dataset_01`; tự dùng `test.parquet` cùng dataset làm eval nếu tồn tại; thêm `--balance` nếu muốn cân bằng theo bin điểm, `--fp16` khi chạy GPU):
    ```bash
    python -m src.modeling.train --fp16
    ```
-5. **Đánh giá Spearman** trên `data/labeled/test.parquet` (hoặc truyền `--region all` để đánh giá toàn bộ file):
+5. **Đánh giá Spearman** trên `data/labeled/dataset_<id>/test.parquet` (mặc định chọn dataset mới nhất, hoặc truyền `--dataset` / `--eval-data`):
    ```bash
    python -m src.evaluation.spearman --attempts attempt_01
    ```
 6. **Đánh giá retrieval** với Precision@K, Recall@K và NDCG@K:
    ```bash
-   python -m src.evaluation.evaluate --eval-data data/labeled/test.parquet --region test --k 1 5 10 20 --attempts attempt_02
+   python -m src.evaluation.evaluate --region test --k 1 5 10 20 --attempts attempt_02
    ```
 
    Các baseline gồm BM25 trên title/body, random ranking và E5 gốc; có thể truyền nhiều attempt. Relevant cho Precision/Recall mặc định là teacher score `>= 0.8` (đổi bằng `--relevance-threshold`). NDCG dùng teacher score liên tục làm gain. Evaluation mặc định chạy 1.000 query-bootstrap samples, in percentile CI 95% cho từng metric và paired CI của chênh lệch từng hệ thống so với E5 gốc. Dùng `--bootstrap-samples 0` để tắt; đổi mức CI bằng `--confidence-level`, seed dùng `--seed`. Có thể lưu bảng metric bằng `--output output/retrieval_metrics.csv` và kết quả bootstrap dạng dài bằng `--bootstrap-output output/retrieval_bootstrap.csv`.
@@ -70,8 +70,27 @@ Chạy từ thư mục gốc dự án bằng `python -m ...`:
 
 ## Cấu trúc dữ liệu
 
-- `data/unlabeled/documents.parquet`: dữ liệu raw lớn (nếu có thêm `data/unlabeled/comments.parquet` cùng thư mục, loader tự sắp xếp comment theo `score` giảm dần).
+- `data/cleaned_posts/documents.parquet`: dữ liệu raw đã làm sạch (nếu có thêm `data/cleaned_posts/comments.parquet` cùng thư mục, loader tự sắp xếp comment theo `score` giảm dần).
 - `data/shuffle_order.json`: hoán vị cố định của `[0..N-1]`, 90% đầu là vùng `train`, 10% cuối là vùng `test`.
-- `data/labeled/train.parquet`, `data/labeled/test.parquet`: cặp đã tách theo vùng, mỗi file chứa 5 cột `id1`, `id2`, `source`, `score`, `region` (`"train"` | `"test"`), đã shuffle thứ tự dòng.
-- `data/labeled/train.meta.json`, `data/labeled/test.meta.json`: metadata tổng số cặp, đếm theo nguồn, trạng thái `scored`, `teacher_model` và `teacher_include_comments`.
+- `data/unlabeled/dataset_<id>/{train,test}.parquet` (và `.meta.json`): các bộ cặp chưa chấm được sinh bởi từng lần chạy `make_pairs.py`.
+- `data/labeled/dataset_<id>/{train,test}.parquet` (và `.meta.json`): các bộ cặp đã chấm điểm bởi `score_pairs.py`, dùng chung `<id>` với thư mục tương ứng ở `data/unlabeled/`.
 - `output/attempt_NN/{model, log.json}`: model đã lưu và log các bước train.
+
+## Lưu dữ liệu lên Hugging Face
+
+Đặt token trong `.env` với tên biến `hugging_face_hf_token`. Repo mặc định được cấu hình trong `src/config.py` là `NLightVN/SER` (`repo_type="model"`, tương ứng `https://huggingface.co/NLightVN/SER`); có thể ghi đè bằng `HF_REPO_ID` trong `.env` hoặc cờ `--hf-repo` / `--hf-repo-type`.
+
+Các lệnh sinh dữ liệu đều hỗ trợ mode `--save-hf` để tự động upload file vừa lưu lên Hugging Face Hub theo **đường dẫn tương đương** với thư mục dự án (vd: `data/shuffle_order.json`, `data/unlabeled/dataset_01/train.parquet`, `data/labeled/dataset_01/train.parquet`):
+
+```bash
+python -m src.dataset.prepare --save-hf
+python -m src.dataset.make_pairs --save-hf
+python -m src.dataset.score_pairs --teacher qwen --save-hf
+python -m src.modeling.train --fp16 --save-hf
+```
+
+Mặc định repo nếu tạo mới sẽ ở chế độ `private` (có thể đổi bằng `--hf-public`). Để upload thủ công các file hoặc thư mục dữ liệu có sẵn:
+
+```bash
+python -m src.common.hf_storage data/shuffle_order.json data/labeled
+```

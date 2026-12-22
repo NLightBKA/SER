@@ -4,8 +4,13 @@ from pathlib import Path
 
 import pandas as pd
 
+from src.common.datasets import (
+    dataset_region_path,
+    normalize_dataset_id,
+    resolve_latest_dataset_id,
+)
 from src.common.posts import load_raw_posts, read_pairs_df
-from src.config import BASE_MODEL, OUTPUT_DIR, RAW_PATH, SEED, TEST_PAIRS_PATH
+from src.config import BASE_MODEL, LABELED_DIR, OUTPUT_DIR, RAW_PATH, SEED
 from src.evaluation.metrics import bootstrap_rankings, evaluate_rankings
 from src.evaluation.retrieval import (
     bm25_candidate_scores,
@@ -43,7 +48,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description="Evaluate retrieval with Precision@K, Recall@K, and NDCG@K."
     )
-    parser.add_argument("--eval-data", type=Path, default=TEST_PAIRS_PATH)
+    parser.add_argument("--dataset", type=str, default=None, help="ID dataset trong data/labeled/ (mặc định: mới nhất).")
+    parser.add_argument("--eval-data", type=Path, default=None)
     parser.add_argument("--region", choices=["test", "train", "all"], default="test")
     parser.add_argument("--k", nargs="+", type=int, default=[1, 5, 10, 20])
     parser.add_argument("--relevance-threshold", type=float, default=0.8)
@@ -78,7 +84,16 @@ def main() -> None:
     if args.bootstrap_output and args.bootstrap_samples == 0:
         raise ValueError("--bootstrap-output requires --bootstrap-samples greater than zero.")
 
-    pairs = read_pairs_df(args.eval_data)
+    eval_data = args.eval_data
+    if eval_data is None:
+        dataset_id = (
+            normalize_dataset_id(args.dataset)
+            if args.dataset
+            else resolve_latest_dataset_id(LABELED_DIR)
+        )
+        eval_data = dataset_region_path(LABELED_DIR, dataset_id, "test")
+
+    pairs = read_pairs_df(eval_data)
     graph = build_candidate_graph(pairs, region=args.region)
     posts = load_raw_posts(RAW_PATH)
 
@@ -96,7 +111,7 @@ def main() -> None:
         results.append(_format_row(name, metrics, sorted(set(args.k))))
 
     print(
-        f"Eval file: {args.eval_data} (region={args.region}, "
+        f"Eval file: {eval_data} (region={args.region}, "
         f"queries={len(graph)}, relevance score >= {args.relevance_threshold})"
     )
     print("Candidate pool: observed labeled pairs only; pairs are treated as bidirectional.")
