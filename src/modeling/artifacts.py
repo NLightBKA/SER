@@ -29,6 +29,18 @@ def get_next_attempt_dir() -> Path:
     return path
 
 
+def get_attempt_dir(attempt_name: str | None = None) -> Path:
+    if attempt_name is None:
+        return get_next_attempt_dir()
+    if not attempt_name or attempt_name in {".", ".."} or Path(attempt_name).name != attempt_name:
+        raise ValueError(f"Tên attempt không hợp lệ: {attempt_name!r}")
+
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    attempt_dir = OUTPUT_DIR / attempt_name
+    attempt_dir.mkdir()
+    return attempt_dir
+
+
 def save_log(attempt_dir: Path, log_data: dict) -> Path:
     log_path = attempt_dir / "log.json"
     with open(log_path, "w", encoding="utf-8") as f:

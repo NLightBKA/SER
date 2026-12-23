@@ -27,7 +27,7 @@ from src.common.hf_storage import add_hf_args, sync_paths_to_hf
 from src.common.posts import load_raw_posts, read_pairs_df
 from src.common.text import student_text, with_prefix
 from src.config import BASE_MODEL, LABELED_DIR, MAX_SEQ_LENGTH, OUTPUT_DIR, RAW_PATH, SEED
-from src.modeling.artifacts import get_next_attempt_dir, list_attempts, save_log
+from src.modeling.artifacts import get_attempt_dir, list_attempts, save_log
 
 WARMUP_RATIO = 0.1
 
@@ -178,6 +178,7 @@ class StepLogger(TrainerCallback):
 def train() -> None:
     parser = argparse.ArgumentParser(description="Train bi-encoder từ các file pairs đã chấm điểm.")
     parser.add_argument("--dataset", type=str, default=None, help="ID dataset trong data/labeled/ (mặc định: mới nhất).")
+    parser.add_argument("--base-model", type=str, default=BASE_MODEL, help="Tên Hugging Face model hoặc đường dẫn model local dùng làm base model.")
     parser.add_argument("--data", type=Path, nargs="*", default=[])
     parser.add_argument("--eval-data", type=Path, nargs="*", default=[])
     parser.add_argument("--epochs", type=int, default=3)
@@ -188,9 +189,12 @@ def train() -> None:
     parser.add_argument("--fp16", action="store_true")
     parser.add_argument("--balance", action="store_true", help="Cân bằng tập train theo 5 bin điểm (undersample bin vượt median).")
     parser.add_argument("--save-steps", type=int, default=1000, help="Lưu checkpoint định kỳ mỗi N step (0 = theo epoch).")
+    parser.add_argument("--attempt-name", type=str, default=None, help="Tên thư mục lưu output/<tên> thay vì tự tạo attempt_NN.")
     parser.add_argument("--resume", type=str, default=None, help="Tên attempt (vd attempt_01) hoặc đường dẫn checkpoint để train tiếp.")
     add_hf_args(parser)
     args = parser.parse_args()
+    if args.resume and args.attempt_name:
+        parser.error("--attempt-name không dùng cùng --resume.")
 
     if args.data:
         train_paths = args.data
@@ -228,7 +232,7 @@ def train() -> None:
         attempt_dir, resume_ckpt, prior_entries = _resolve_resume(args.resume)
         print(f"Resuming {attempt_dir.name} từ {resume_ckpt}")
     else:
-        attempt_dir = get_next_attempt_dir()
+        attempt_dir = get_attempt_dir(args.attempt_name)
         resume_ckpt, prior_entries = None, []
     model_dir = attempt_dir / "model"
     print(f"\n{'='*52}\n  Starting: {attempt_dir.name} | {datetime.now():%Y-%m-%d %H:%M:%S}\n{'='*52}\n")
@@ -247,8 +251,8 @@ def train() -> None:
         if eval_df is not None else None
     )
 
-    print(f"Loading model: {BASE_MODEL}")
-    model = SentenceTransformer(BASE_MODEL)
+    print(f"Loading model: {args.base_model}")
+    model = SentenceTransformer(args.base_model)
     model.max_seq_length = MAX_SEQ_LENGTH
     loss = CosineSimilarityLoss(model)
 
@@ -273,7 +277,7 @@ def train() -> None:
 
     meta_info = {
         "attempt": attempt_dir.name, "timestamp": datetime.now().isoformat(),
-        "base_model": BASE_MODEL, "epochs": args.epochs, "batch_size": args.batch_size,
+        "base_model": args.base_model, "epochs": args.epochs, "batch_size": args.batch_size,
         "learning_rate": args.lr, "warmup_ratio": WARMUP_RATIO, "n_posts": len(posts),
         "data_files": [str(p) for p in train_paths], "eval_files": [str(p) for p in eval_paths],
         "n_pairs_raw": len(raw_train_df), "n_pairs": len(train_df), "balanced": args.balance,

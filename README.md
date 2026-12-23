@@ -55,6 +55,14 @@ Chạy từ thư mục gốc dự án bằng `python -m ...`:
    ```bash
    python -m src.modeling.train --fp16
    ```
+   Có thể chỉ định base model bằng `--base-model`:
+   ```bash
+   python -m src.modeling.train --base-model sentence-transformers/all-MiniLM-L6-v2 --fp16
+   ```
+   Dùng `--attempt-name` để đặt tên thư mục trong `output/` (thư mục chưa tồn tại):
+   ```bash
+   python -m src.modeling.train --attempt-name e5-exp-01 --fp16
+   ```
 5. **Đánh giá Spearman** trên `data/labeled/dataset_<id>/test.parquet` (mặc định chọn dataset mới nhất, hoặc truyền `--dataset` / `--eval-data`):
    ```bash
    python -m src.evaluation.spearman --attempts attempt_01
