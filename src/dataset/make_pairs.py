@@ -246,7 +246,7 @@ def main() -> None:
     parser.add_argument("--n-dense-mid", type=int, default=N_DENSE_MID)
     parser.add_argument("--n-tag", type=int, default=N_TAG)
     parser.add_argument("--n-random", type=int, default=N_RANDOM)
-    parser.add_argument("--n-far", type=int, default=N_FAR, help="Số ứng viên xa nhất theo cosine E5 mỗi query (0 = tắt).")
+    parser.add_argument("--n-far", type=int, default=N_FAR, help=f"Số ứng viên xa nhất theo cosine E5 mỗi query (mặc định {N_FAR}, 0 = tắt).")
     add_hf_args(parser)
     args = parser.parse_args()
 

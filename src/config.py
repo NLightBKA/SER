@@ -8,6 +8,7 @@ ORDER_PATH        = DATA_DIR / "shuffle_order.json"               # Thứ tự s
 UNLABELED_DIR     = DATA_DIR / "unlabeled"                        # Chứa dataset_<id>/{train,test}.parquet chưa chấm
 LABELED_DIR       = DATA_DIR / "labeled"                          # Chứa dataset_<id>/{train,test}.parquet đã chấm
 OUTPUT_DIR        = ROOT / "output"                               # Thư mục lưu các attempt_NN
+SYSTEM_PROMPT_PATH = ROOT / "src" / "api" / "system_prompt.txt"   # Prompt chấm điểm LLM qua API (lựa chọn thay teacher)
 
 HF_TOKEN_ENV = "hugging_face_hf_token"                          # Biến token HF trong .env / environment
 HF_REPO_ID   = "NLightVN/SER"                                   # Repo mặc định (https://huggingface.co/NLightVN/SER)
@@ -25,8 +26,16 @@ MAX_WORDS      = 256                              # Giữ lại để tương th
 MAX_CHARS      = 1500                             # Giới hạn ký tự tổng; post dài hơn vẫn giữ nguyên, chỉ cắt bớt atom comment
 MAX_SEQ_LENGTH = 256                              # Độ dài token tối đa của student model
 
+# API host local để LLM lấy dữ liệu chấm điểm (xem src/api/server.py) — lựa chọn
+# thay thế bước chấm bằng teacher ở score_pairs.py, không bắt buộc dùng.
+# Batch size chỉ cấu hình tại đây (không có cờ CLI): đổi giá trị sẽ đánh số lại batch.
+API_HOST       = "127.0.0.1"
+API_PORT       = 8000
+API_BATCH_SIZE = 50     # Số cặp cố định trong mỗi batch gửi cho LLM
+API_MAX_CHARS  = 16000  # Trần ký tự title+body+comments của mỗi bài trong batch
+
 # Số cặp sinh ra cho mỗi query theo từng nguồn (xem src/dataset/make_pairs.py)
-N_DENSE, N_DENSE_MID, N_TAG, N_RANDOM, N_FAR = 10, 5, 5, 5, 5
+N_DENSE, N_DENSE_MID, N_TAG, N_RANDOM, N_FAR = 10, 5, 5, 5, 10
 DENSE_MID_RANGE = (10, 50)                        # Khoảng rank [10, 50) của dense retrieval cho cặp trung bình
 TAG_MAX_DF_FRAC = 0.01                            # Ngưỡng tag hiếm: df <= max(10, 1% kích thước pool)
 

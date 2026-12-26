@@ -32,7 +32,7 @@ def get_next_attempt_dir() -> Path:
 def get_attempt_dir(attempt_name: str | None = None) -> Path:
     if attempt_name is None:
         return get_next_attempt_dir()
-    if not attempt_name or attempt_name in {".", ".."} or Path(attempt_name).name != attempt_name:
+    if not attempt_name or attempt_name in {".", ".."} or "/" in attempt_name or "\\" in attempt_name or Path(attempt_name).name != attempt_name:
         raise ValueError(f"Tên attempt không hợp lệ: {attempt_name!r}")
 
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)

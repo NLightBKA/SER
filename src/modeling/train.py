@@ -1,5 +1,6 @@
 """
-Fine-tune bi-encoder (multilingual-e5-small) từ các file pairs CSV đã được cross-encoder chấm điểm.
+Fine-tune bi-encoder (multilingual-e5-small) từ các file pairs đã được chấm điểm
+(bằng teacher ở score_pairs.py, hoặc bằng LLM lấy dữ liệu qua API ở src/api/server.py).
 Output lưu tại: output/attempt_NN/model và output/attempt_NN/log.json
 """
 
@@ -65,7 +66,8 @@ def load_checked_pairs(paths: list[Path], expected_region: str, required: bool =
         if df["score"].isna().any():
             raise ValueError(
                 f"{p} có cặp vùng '{expected_region}' chưa chấm điểm (NaN). "
-                "Hãy chạy `python -m src.dataset.score_pairs` trước."
+                "Hãy chấm điểm trước bằng teacher (`python -m src.dataset.score_pairs`) "
+                "hoặc bằng LLM qua API (`python -m src.api.server`) rồi đặt kết quả vào data/labeled/."
             )
         frames.append(df[["id1", "id2", "score"]])
     if not frames:
